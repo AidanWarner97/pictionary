@@ -1,0 +1,67 @@
+# Draw Together
+
+A browser-based drawing and guessing game using PHP and MariaDB. The host can add players sharing a tablet, and other players can join on their own devices. The TV gets a separate display that never shows the word until the turn ends.
+
+## Requirements
+
+- PHP 8.5 with `pdo_mysql`, `mbstring`, `json` and `openssl` extensions.
+- MariaDB with InnoDB and the ability to create tables.
+- HTTPS in production; an Android tablet and a modern browser for drawing.
+- A compatible presentation device, a registered Google Cast receiver, or a TV with a browser for the separate display.
+
+## Installation
+
+1. Copy the application into the web directory served at `/pictionary/`.
+2. Create a MariaDB database and user, grant that user access to the database, and import the schema:
+
+   ```sh
+   mariadb -u pictionary -p pictionary < schema.sql
+   ```
+
+3. Copy `config.example.php` **outside the web-served directory**, make it readable by PHP but not by other users, and edit its database settings. Set the PHP environment variable `PICTIONARY_CONFIG` to the absolute path of this file. Configure the environment variable in your web server or PHP-FPM pool; the exact method depends on your host.
+4. Open `https://games.awarner.co.uk/pictionary/`. Check PHP's error log if the server reports a configuration or database error. Do not serve the configuration file or database credentials publicly.
+
+For local development, set `PICTIONARY_CONFIG` and run `php -S 127.0.0.1:8000` from the application directory. The Presentation API and Google Cast generally require HTTPS outside localhost.
+
+The database stores rooms, player names, scores, answers and drawing strokes. Room codes permit anyone with the code to see the public display and, before the game starts, join the room. Keep codes private if needed. No accounts are required; host and player credentials stay in browser local storage. Clearing site data or using **Leave this device** loses that device's identity, including host control. Reopening on the same device retains it.
+
+## Playing
+
+1. Create a room and choose **Timed guessing** or **Full manual**, plus the number of drawing turns each player gets. Add shared-tablet players or give the room code to others so they can join on their own devices. Start when everyone is ready; the roster is then locked.
+2. Each drawer privately chooses a suggestion or types their own word and draws without writing the answer. The host's tablet is used for players the host added; joined players draw on their own devices.
+3. In timed mode, the first correct digital guess earns one point, or the host can award a point for an aloud guess. Matching ignores case and leading/trailing Unicode whitespace; other differences, including punctuation, must match exactly. A timed-out turn earns no point.
+4. In full manual mode, there is no timer and no digital guessing. The host selects the player who guessed correctly and presses **Guessed correctly**, or presses **Give up** to end the turn without a point.
+5. The answer is revealed between turns. The host advances to the next drawer or final scores. The host can skip a turn if the drawer is unavailable.
+6. On the final scores screen, the host can select **Restart game** to reset scores and return the same room and players to the lobby. Adjust the settings if needed, then start again.
+
+Each room supports 2–30 players, 1–50 drawing turns per player and, in timed mode, 1–3600 seconds per turn. There is a limit of 3,000 stroke segments per turn. Player pages poll approximately once a second; the TV display waits 250 ms between requests while drawing and one second between turns. Drawing segments are sent while drawing. Actual delay depends on the network, devices and hosting capacity.
+
+## TV display and casting
+
+The host can open the separate display in three ways:
+
+- **Presentation API:** press **Present to a screen** and choose a compatible device. Availability and compatibility depend on the Android browser and receiver. If the browser does not support it or the connection fails, use another method.
+- **Google Cast:** register a **Custom Web Receiver** with Google and set its receiver URL to `https://games.awarner.co.uk/pictionary/display.html?cast=1`. Put the resulting application ID in `cast_app_id` in the external configuration. Register the Cast device for testing before publishing the receiver, then reload the host page and press **Google Cast**. Google may charge a developer registration fee. See [Google's registration guide](https://developers.google.com/cast/docs/registration) and [Web Sender setup](https://developers.google.com/cast/docs/web_sender).
+- **TV browser:** open `https://games.awarner.co.uk/pictionary/display.html` in the TV's browser and enter the room code.
+
+Not every LG or Samsung TV supports the same protocols or Google Cast. The receiver must be able to reach the HTTPS site, and the sender and receiver must meet the chosen protocol's network requirements. The TV display shows the live drawing during a turn, then the answer, scores and next drawer between turns. A disconnection is reported on the tablet; reconnect or use the TV-browser fallback.
+
+## Tests
+
+Use an **isolated test database** with the schema installed. Start the PHP server with the test configuration, then run:
+
+```sh
+PICTIONARY_TEST_URL=http://127.0.0.1:8000/api.php php tests/integration.php
+```
+
+The integration test creates rooms and leaves them in the test database. For the concurrent-scoring test to exercise parallel requests, use a multi-worker server, for example `PHP_CLI_SERVER_WORKERS=4 php -S 127.0.0.1:8000` on platforms that support it.
+
+An optional browser test requires Python 3, Chromium/Chrome and a matching ChromeDriver:
+
+```sh
+PICTIONARY_TEST_BASE_URL=http://127.0.0.1:8000/ \
+CHROMEDRIVER=/path/to/chromedriver CHROME_BINARY=/path/to/chrome \
+python3 tests/browser.py
+```
+
+Browser tests do not establish compatibility with physical Presentation API or Google Cast devices; test those paths with the actual tablet and receiver.

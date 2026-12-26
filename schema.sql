@@ -1,0 +1,39 @@
+CREATE TABLE rooms (
+    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    code CHAR(8) NOT NULL UNIQUE,
+    host_token CHAR(64) NOT NULL,
+    mode ENUM('timed', 'manual') NOT NULL,
+    seconds_per_turn INT UNSIGNED NOT NULL,
+    turns_per_player INT UNSIGNED NOT NULL,
+    phase ENUM('lobby', 'choosing', 'drawing', 'between', 'finished') NOT NULL DEFAULT 'lobby',
+    turn_index INT UNSIGNED NOT NULL DEFAULT 0,
+    answer VARCHAR(160) DEFAULT NULL,
+    deadline DATETIME(6) DEFAULT NULL,
+    canvas_version INT UNSIGNED NOT NULL DEFAULT 0,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE players (
+    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    room_id BIGINT UNSIGNED NOT NULL,
+    name VARCHAR(60) NOT NULL,
+    token CHAR(64) DEFAULT NULL,
+    score INT UNSIGNED NOT NULL DEFAULT 0,
+    FOREIGN KEY (room_id) REFERENCES rooms(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE strokes (
+    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    room_id BIGINT UNSIGNED NOT NULL,
+    turn_index INT UNSIGNED NOT NULL,
+    data JSON NOT NULL,
+    INDEX room_turn (room_id, turn_index, id),
+    FOREIGN KEY (room_id) REFERENCES rooms(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE rate_limits (
+    client_key CHAR(64) NOT NULL,
+    bucket INT UNSIGNED NOT NULL,
+    attempts INT UNSIGNED NOT NULL,
+    PRIMARY KEY (client_key, bucket)
+) ENGINE=InnoDB;
