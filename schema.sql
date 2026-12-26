@@ -7,6 +7,7 @@ CREATE TABLE rooms (
     turns_per_player INT UNSIGNED NOT NULL,
     phase ENUM('lobby', 'choosing', 'drawing', 'between', 'finished') NOT NULL DEFAULT 'lobby',
     turn_index INT UNSIGNED NOT NULL DEFAULT 0,
+    turn_winner_id BIGINT UNSIGNED DEFAULT NULL,
     answer VARCHAR(160) DEFAULT NULL,
     deadline DATETIME(6) DEFAULT NULL,
     canvas_version INT UNSIGNED NOT NULL DEFAULT 0,
@@ -19,6 +20,7 @@ CREATE TABLE players (
     name VARCHAR(60) NOT NULL,
     token CHAR(64) DEFAULT NULL,
     score INT UNSIGNED NOT NULL DEFAULT 0,
+    active TINYINT(1) NOT NULL DEFAULT 1,
     FOREIGN KEY (room_id) REFERENCES rooms(id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 

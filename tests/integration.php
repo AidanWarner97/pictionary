@@ -138,7 +138,8 @@ action('choose', $code, $host, ['answer' => '  Éléphant  ']);
 check(action('guess', $code, $guest, ['guess' => 'wrong'])['correct'] === false, 'Incorrect guess must not end turn.');
 check(action('guess', $code, $guest, ['guess' => " éléPHANT "])['correct'] === true, 'Guess matching must ignore case and surrounding whitespace.');
 $state = action('state', $code);
-check($state['phase'] === 'between' && $state['players'][1]['score'] === 1, 'Correct guess must award exactly one point.');
+check($state['phase'] === 'between' && $state['players'][1]['score'] === 1
+    && $state['turnWinnerId'] === $state['players'][1]['id'], 'Correct guess must award exactly one point and identify the winner.');
 action('guess', $code, $guest, ['guess' => 'éléphant'], 403);
 action('next', $code, $host);
 action('choose', $code, $guest, ['answer' => 'Cat']);
@@ -201,5 +202,98 @@ sort($statuses);
 check($statuses === [200, 403], 'Only one concurrent award should succeed.');
 $state = action('state', $code);
 check($state['players'][1]['score'] === 1 && $state['phase'] === 'between', 'Concurrent actions must award only one point.');
+
+$room = callApi(['action' => 'create', 'name' => 'Host', 'mode' => 'manual', 'seconds' => 60, 'turns' => 1]);
+$turn = 0;
+$code = $room['code'];
+$host = $room['token'];
+$drawer = action('join', $code, '', ['name' => 'Drawer'])['token'];
+$removed = action('join', $code, '', ['name' => 'Removed'])['token'];
+action('add', $code, $host, ['name' => 'Tablet']);
+$players = action('state', $code)['players'];
+[$hostId, $drawerId, $removedId, $tabletId] = array_column($players, 'id');
+action('rename', $code, $drawer, ['playerId' => $hostId, 'name' => 'Other'], 403);
+action('rename', $code, $drawer, ['playerId' => $drawerId, 'name' => ' HOST '], 400);
+action('rename', $code, $drawer, ['playerId' => $drawerId, 'name' => 'Artist']);
+action('rename', $code, $host, ['playerId' => $tabletId, 'name' => 'Shared']);
+check(array_column(action('state', $code)['players'], 'name') === ['Host', 'Artist', 'Removed', 'Shared'],
+    'Host and players must be able to rename permitted players.');
+action('kick', $code, $drawer, ['playerId' => $removedId], 403);
+action('kick', $code, $host, ['playerId' => $hostId], 400);
+action('start', $code, $host);
+action('choose', $code, $host, ['answer' => 'Tree']);
+action('kick', $code, $host, ['playerId' => $removedId]);
+$removedState = action('state', $code, $removed, [], 403);
+check($removedState['code'] === 'PLAYER_REMOVED', 'A removed player must lose access.');
+action('correct', $code, $drawer, ['playerId' => $tabletId], 403);
+action('correct', $code, $host, ['playerId' => $removedId], 400);
+action('correct', $code, $host, ['playerId' => $drawerId]);
+$state = action('state', $code);
+check($state['turnWinnerId'] === $drawerId && $state['nextDrawer'] === 'Artist'
+    && count($state['players']) === 3, 'Turn winner and active roster must be visible after scoring.');
+action('next', $code, $host);
+action('choose', $code, $drawer, ['answer' => 'House']);
+action('correct', $code, $drawer, ['playerId' => $tabletId]);
+$state = action('state', $code);
+check($state['turnWinnerId'] === $tabletId && $state['nextDrawer'] === 'Shared',
+    'The drawer must be able to score, and the next turn must skip removed players.');
+action('next', $code, $host);
+$state = action('state', $code);
+$turn = $state['turn'];
+check($turn === 3 && $state['drawer'] === 'Shared', 'Turn order must retain original slots after a kick.');
+action('choose', $code, $host, ['answer' => 'Boat']);
+action('giveup', $code, $host);
+check(action('state', $code)['turnWinnerId'] === null, 'Giving up must not name a winner.');
+action('next', $code, $host);
+$finished = action('state', $code);
+check($finished['phase'] === 'finished', 'Game must finish after remaining scheduled turns.');
+$turn = $finished['turn'];
+action('restart', $code, $host);
+$turn++;
+action('start', $code, $host);
+$state = action('state', $code);
+check($state['drawer'] === 'Host' && $state['totalTurns'] === 3 && count($state['players']) === 3,
+    'Restart must discard removed players and recalculate turn order.');
+
+$room = callApi(['action' => 'create', 'name' => 'Host', 'mode' => 'manual', 'seconds' => 60, 'turns' => 1]);
+$turn = 0;
+$code = $room['code'];
+$host = $room['token'];
+$guest = action('join', $code, '', ['name' => 'Guest'])['token'];
+action('add', $code, $host, ['name' => 'Other']);
+$players = action('state', $code)['players'];
+action('start', $code, $host);
+action('choose', $code, $host, ['answer' => 'First']);
+action('giveup', $code, $host);
+action('next', $code, $host);
+action('choose', $code, $guest, ['answer' => 'Second']);
+action('kick', $code, $host, ['playerId' => $players[1]['id']]);
+$state = action('state', $code);
+check($state['phase'] === 'between' && $state['turnWinnerId'] === null && $state['nextDrawer'] === 'Other',
+    'Removing the current drawer must end the turn without a winner.');
+action('next', $code, $host);
+$turn = action('state', $code)['turn'];
+action('kick', $code, $host, ['playerId' => $players[2]['id']]);
+check(action('state', $code)['phase'] === 'finished', 'A game must end when fewer than two players remain.');
+
+$room = callApi(['action' => 'create', 'name' => 'Host', 'mode' => 'manual', 'seconds' => 60, 'turns' => 2]);
+$turn = 0;
+$code = $room['code'];
+$host = $room['token'];
+$guest = action('join', $code, '', ['name' => 'Guest'])['token'];
+action('add', $code, $host, ['name' => 'Removed']);
+$removedId = action('state', $code)['players'][2]['id'];
+action('start', $code, $host);
+action('kick', $code, $host, ['playerId' => $removedId]);
+foreach (['Host', 'Guest', 'Host', 'Guest'] as $name) {
+    $state = action('state', $code);
+    $turn = $state['turn'];
+    check($state['phase'] === 'choosing' && $state['drawer'] === $name,
+        'Removed player slots must be skipped on every lap.');
+    action('choose', $code, $name === 'Host' ? $host : $guest, ['answer' => 'Word']);
+    action('giveup', $code, $host);
+    action('next', $code, $host);
+}
+check(action('state', $code)['phase'] === 'finished', 'Multi-lap game must finish after active players complete their turns.');
 
 echo "Integration tests passed.\n";

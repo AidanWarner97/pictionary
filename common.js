@@ -14,7 +14,11 @@ async function request(action, data = {}, token = '') {
   } catch {
     throw new Error('The server returned an invalid response.');
   }
-  if (!response.ok) throw new Error(result.error || 'The request failed.');
+  if (!response.ok) {
+    const error = new Error(result.error || 'The request failed.');
+    error.code = result.code;
+    throw error;
+  }
   return result;
 }
 
@@ -22,11 +26,16 @@ function notice(message) {
   $('notice').textContent = message;
 }
 
-function scores(players) {
+function scores(state) {
   const list = $('scores');
   list.replaceChildren();
-  [...players].sort((a, b) => b.score - a.score).forEach(player => {
+  const highScore = Math.max(...state.players.map(player => player.score));
+  [...state.players].sort((a, b) => b.score - a.score).forEach(player => {
     const item = document.createElement('li');
+    if ((state.phase === 'between' && player.id === state.turnWinnerId)
+        || (state.phase === 'finished' && player.score === highScore)) {
+      item.classList.add('score-winner');
+    }
     const name = document.createElement('span');
     const points = document.createElement('strong');
     name.textContent = player.name;
@@ -85,5 +94,6 @@ function heading(state) {
   $('game-title').textContent = labels[state.phase][1];
   $('timer').textContent = state.remaining === null ? '' : `${Math.floor(state.remaining / 60)}:${String(state.remaining % 60).padStart(2, '0')}`;
   $('room-label').textContent = `Room ${state.code}`;
-  scores(state.players);
+  $('fireworks').hidden = state.phase !== 'finished';
+  scores(state);
 }

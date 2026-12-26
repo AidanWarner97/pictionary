@@ -8,6 +8,7 @@ try {
 }
 let state = null;
 let viewKey = '';
+let playerListKey = '';
 let polling = false;
 let castLoaded = false;
 let drawing = false;
@@ -183,39 +184,65 @@ function renderControls(s) {
       });
       controls.append(guess.form);
     } else controls.append(element('h2', s.mode === 'manual' ? 'Guess aloud!' : 'Watch and guess'));
-    if (s.isHost) {
-      const form = element('form', undefined, 'actions');
-      const wrapper = element('label', 'Who guessed correctly?');
-      const select = document.createElement('select');
-      select.required = true;
-      const placeholder = element('option', 'Select a player');
-      placeholder.value = '';
-      select.append(placeholder);
+    if (s.isHost || s.isDrawer) {
+      const label = element('h3', 'Who guessed correctly?');
+      const list = element('ul', undefined, 'winner-list');
       s.players.filter(player => player.id !== s.drawerId).forEach(player => {
-        const option = element('option', player.name);
-        option.value = player.id;
-        select.append(option);
+        const item = element('li');
+        const award = button('Got it', safely(() => act('correct', {playerId: player.id})));
+        award.setAttribute('aria-label', `Award a point to ${player.name}`);
+        item.append(element('span', player.name), award);
+        list.append(item);
       });
-      wrapper.append(select);
-      const submit = element('button', 'Guessed correctly');
-      form.append(wrapper, submit);
-      form.addEventListener('submit', safely(async event => {
-        event.preventDefault();
-        await act('correct', {playerId: Number(select.value)});
-      }));
-      controls.append(form, button('Give up', safely(() => act('giveup')), 'secondary'));
+      controls.append(label, list);
     }
+    if (s.isHost) controls.append(button('Give up', safely(() => act('giveup')), 'secondary'));
   } else if (s.phase === 'between') {
     controls.append(element('h2', s.answer ? `The answer was: ${s.answer}` : 'Turn skipped'));
+    const winner = s.players.find(player => player.id === s.turnWinnerId);
+    if (winner) controls.append(element('p', `${winner.name} got it!`, 'winner-banner'));
     controls.append(element('p', s.nextDrawer ? `Next drawer: ${s.nextDrawer}` : 'Everyone has finished drawing.'));
     if (s.isHost) controls.append(button(s.nextDrawer ? 'Next turn' : 'Final scores', safely(() => act('next'))));
   } else {
     const max = Math.max(...s.players.map(player => player.score));
     const winners = s.players.filter(player => player.score === max).map(player => player.name);
     controls.append(element('h2', winners.length > 1 ? 'It’s a tie!' : 'Winner!'));
-    controls.append(element('p', winners.join(', ')));
+    controls.append(element('p', winners.join(', '), 'winner-banner'));
     if (s.isHost) controls.append(button('Restart game', safely(() => act('restart'))));
   }
+}
+
+function renderPlayerManagement(s) {
+  const section = $('player-management');
+  section.hidden = !s.isHost && s.myId === null;
+  if (section.hidden) return;
+  const key = JSON.stringify([s.isHost, s.myId, s.players.map(player => [player.id, player.name])]);
+  if (key === playerListKey) return;
+  playerListKey = key;
+  const list = $('player-list');
+  list.replaceChildren();
+  s.players.filter(player => s.isHost || player.id === s.myId).forEach(player => {
+    const form = document.createElement('form');
+    form.className = 'player-edit';
+    const label = element('label', 'Player name');
+    const input = document.createElement('input');
+    input.value = player.name;
+    input.required = true;
+    input.maxLength = 60;
+    label.append(input);
+    const save = element('button', 'Rename', 'secondary');
+    form.append(label, save);
+    form.addEventListener('submit', safely(async event => {
+      event.preventDefault();
+      await act('rename', {playerId: player.id, name: input.value});
+    }));
+    if (s.isHost && player.id !== s.players[0].id) {
+      form.append(button('Kick', safely(async () => {
+        if (confirm(`Remove ${player.name} from the game?`)) await act('kick', {playerId: player.id});
+      }), 'kick-button'));
+    }
+    list.append(form);
+  });
 }
 
 async function update() {
@@ -243,7 +270,11 @@ async function update() {
     $('board-wrap').hidden = state.phase !== 'drawing';
     $('tools').hidden = !(state.phase === 'drawing' && state.isDrawer);
     document.body.classList.toggle('drawing-mode', state.phase === 'drawing' && state.isDrawer);
-    const key = `${state.phase}:${state.turn}:${state.isDrawer}:${state.isHost}:${state.myId}`;
+    renderPlayerManagement(state);
+    const showRoster = ['between', 'finished'].includes(state.phase)
+      || (state.phase === 'drawing' && (state.isHost || state.isDrawer));
+    const key = JSON.stringify([state.phase, state.turn, state.isDrawer, state.isHost, state.myId,
+      state.turnWinnerId, showRoster ? state.players.map(player => [player.id, player.name]) : null]);
     if (viewKey !== key) {
       renderControls(state);
       renderStrokes(canvas, canvasState.strokes);
@@ -252,6 +283,23 @@ async function update() {
       renderStrokes(canvas, canvasState.strokes);
     }
     if (state.isHost && state.castAppId && !castLoaded) setupCast(state.castAppId);
+  } catch (error) {
+    if (error.code !== 'PLAYER_REMOVED') throw error;
+    localStorage.removeItem('draw-together');
+    credentials = null;
+    state = null;
+    canvasState = null;
+    drawing = false;
+    pointerId = null;
+    currentStroke = null;
+    points = [];
+    viewKey = '';
+    playerListKey = '';
+    document.body.classList.remove('drawing-mode');
+    $('game').hidden = true;
+    $('welcome').hidden = false;
+    $('room-label').textContent = '';
+    notice(error.message);
   } finally {
     polling = false;
   }

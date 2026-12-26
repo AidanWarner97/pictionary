@@ -14,7 +14,7 @@ function currentPlayer(array $room, array $players): ?array
 function isDrawer(array $room, array $players, string $token): bool
 {
     $drawer = currentPlayer($room, $players);
-    if (!$drawer || $token === '') {
+    if (!$drawer || !(bool) $drawer['active'] || $token === '') {
         return false;
     }
     $hash = hash('sha256', $token);
@@ -22,10 +22,27 @@ function isDrawer(array $room, array $players, string $token): bool
         || ($drawer['token'] === null && hash_equals($room['host_token'], $hash));
 }
 
-function finishTurn(PDO $db, int $roomId): void
+function nextActiveTurn(array $room, array $players): ?int
 {
-    $stmt = $db->prepare("UPDATE rooms SET phase = 'between', deadline = NULL WHERE id = ?");
-    $stmt->execute([$roomId]);
+    $count = count($players);
+    if ($count === 0) {
+        return null;
+    }
+    $total = $count * (int) $room['turns_per_player'];
+    $index = (int) $room['turn_index'];
+    $end = $index - ($index % $total) + $total;
+    for ($next = $index + 1; $next < $end; $next++) {
+        if ((bool) $players[$next % $count]['active']) {
+            return $next;
+        }
+    }
+    return null;
+}
+
+function finishTurn(PDO $db, int $roomId, ?int $winnerId = null): void
+{
+    $stmt = $db->prepare("UPDATE rooms SET phase = 'between', deadline = NULL, turn_winner_id = ? WHERE id = ?");
+    $stmt->execute([$winnerId, $roomId]);
 }
 
 function expireTurn(PDO $db, array &$room): void

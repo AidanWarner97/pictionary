@@ -5,10 +5,10 @@ require __DIR__ . '/game.php';
 header('Content-Type: application/json; charset=utf-8');
 header('Cache-Control: no-store');
 
-function fail(int $status, string $message): never
+function fail(int $status, string $message, ?string $code = null): never
 {
     http_response_code($status);
-    echo json_encode(['error' => $message], JSON_THROW_ON_ERROR);
+    echo json_encode(['error' => $message, 'code' => $code], JSON_THROW_ON_ERROR);
     exit;
 }
 
@@ -122,14 +122,18 @@ try {
     $stmt = $db->prepare('SELECT * FROM players WHERE room_id = ? ORDER BY id');
     $stmt->execute([$room['id']]);
     $players = $stmt->fetchAll(PDO::FETCH_ASSOC);
+    $activePlayers = array_values(array_filter($players, fn ($player) => (bool) $player['active']));
     $host = $token !== '' && hash_equals($room['host_token'], hash('sha256', $token));
     $me = null;
-    foreach ($players as $player) {
+    foreach ($activePlayers as $player) {
         if ($token !== '' && $player['token'] !== null && hash_equals($player['token'], hash('sha256', $token))) {
             $me = $player;
         }
     }
     $drawer = isDrawer($room, $players, $token);
+    if ($action === 'state' && $token !== '' && !$host && !$me) {
+        fail(403, 'You have been removed from the room.', 'PLAYER_REMOVED');
+    }
 
     if (in_array($action, ['start', 'restart', 'choose', 'guess', 'correct', 'giveup', 'next', 'stroke', 'clear'], true)
         && number($input['turn'] ?? null, 0, PHP_INT_MAX) !== (int) $room['turn_index']) {
@@ -140,11 +144,11 @@ try {
         if ($room['phase'] !== 'lobby' || ($action === 'add' && !$host)) {
             fail(403, 'Cannot add a player now.');
         }
-        if (count($players) >= 30) {
+        if (count($activePlayers) >= 30) {
             fail(400, 'The room is full.');
         }
         $name = text($input['name'] ?? null, 60);
-        foreach ($players as $player) {
+        foreach ($activePlayers as $player) {
             if (normalizedAnswer($player['name']) === normalizedAnswer($name)) {
                 fail(400, 'That name is already in use.');
             }
@@ -166,18 +170,18 @@ try {
         $strokes = array_map(fn ($row) => [
             'id' => (int) $row['id'], 'data' => json_decode($row['data'], true, 32, JSON_THROW_ON_ERROR),
         ], $stmt->fetchAll(PDO::FETCH_ASSOC));
-        $visiblePlayers = array_map(fn ($p) => ['id' => (int) $p['id'], 'name' => $p['name'], 'score' => (int) $p['score']], $players);
+        $visiblePlayers = array_map(fn ($p) => ['id' => (int) $p['id'], 'name' => $p['name'], 'score' => (int) $p['score']], $activePlayers);
         $current = currentPlayer($room, $players);
         $totalTurns = count($players) * (int) $room['turns_per_player'];
-        $nextIndex = (int) $room['turn_index'] + 1;
-        $next = $players && ((int) $room['turn_index'] % $totalTurns) + 1 < $totalTurns
-            ? $players[$nextIndex % count($players)]['name'] : null;
+        $nextIndex = nextActiveTurn($room, $players);
+        $next = $nextIndex === null ? null : $players[$nextIndex % count($players)]['name'];
         $result = [
             'code' => $room['code'], 'phase' => $room['phase'], 'mode' => $room['mode'],
             'players' => $visiblePlayers, 'drawer' => $current['name'] ?? null,
             'drawerId' => isset($current['id']) ? (int) $current['id'] : null,
-            'nextDrawer' => $room['phase'] === 'lobby' ? ($players[0]['name'] ?? null) : $next,
+            'nextDrawer' => $room['phase'] === 'lobby' ? ($activePlayers[0]['name'] ?? null) : $next,
             'turn' => (int) $room['turn_index'], 'totalTurns' => $totalTurns,
+            'turnWinnerId' => $room['turn_winner_id'] === null ? null : (int) $room['turn_winner_id'],
             'secondsPerTurn' => (int) $room['seconds_per_turn'], 'turnsPerPlayer' => (int) $room['turns_per_player'],
             'remaining' => $room['deadline'] === null ? null : max(0, strtotime($room['deadline'] . ' UTC') - time()),
             'answer' => ($drawer || in_array($room['phase'], ['between', 'finished'], true)) ? $room['answer'] : null,
@@ -195,8 +199,48 @@ try {
         exit;
     }
 
-    if ($action === 'start' && $host && $room['phase'] === 'lobby') {
-        if (count($players) < 2) {
+    if ($action === 'rename' && ($host || $me)) {
+        $playerId = number($input['playerId'] ?? null, 1, PHP_INT_MAX);
+        if (!$host && (int) $me['id'] !== $playerId) {
+            fail(403, 'You can only rename yourself.');
+        }
+        $name = text($input['name'] ?? null, 60);
+        $found = false;
+        foreach ($activePlayers as $player) {
+            if ((int) $player['id'] === $playerId) {
+                $found = true;
+            } elseif (normalizedAnswer($player['name']) === normalizedAnswer($name)) {
+                fail(400, 'That name is already in use.');
+            }
+        }
+        if (!$found) {
+            fail(404, 'Player not found.');
+        }
+        $db->prepare('UPDATE players SET name = ? WHERE id = ? AND room_id = ?')->execute([$name, $playerId, $room['id']]);
+    } elseif ($action === 'kick' && $host) {
+        $playerId = number($input['playerId'] ?? null, 1, PHP_INT_MAX);
+        if ($playerId === (int) $players[0]['id']) {
+            fail(400, 'The host cannot be removed.');
+        }
+        $found = false;
+        foreach ($activePlayers as $player) {
+            if ((int) $player['id'] === $playerId) {
+                $found = true;
+                break;
+            }
+        }
+        if (!$found) {
+            fail(404, 'Player not found.');
+        }
+        $db->prepare('UPDATE players SET active = 0 WHERE id = ? AND room_id = ?')->execute([$playerId, $room['id']]);
+        if (in_array($room['phase'], ['choosing', 'drawing', 'between'], true) && count($activePlayers) - 1 < 2) {
+            $db->prepare("UPDATE rooms SET phase = 'finished', deadline = NULL, turn_winner_id = NULL WHERE id = ?")->execute([$room['id']]);
+        } elseif (in_array($room['phase'], ['choosing', 'drawing'], true)
+            && (int) currentPlayer($room, $players)['id'] === $playerId) {
+            finishTurn($db, (int) $room['id']);
+        }
+    } elseif ($action === 'start' && $host && $room['phase'] === 'lobby') {
+        if (count($activePlayers) < 2) {
             fail(400, 'At least two players are needed.');
         }
         $mode = array_key_exists('mode', $input) ? $input['mode'] : $room['mode'];
@@ -205,7 +249,8 @@ try {
         }
         $seconds = number(array_key_exists('seconds', $input) ? $input['seconds'] : $room['seconds_per_turn'], 1, 3600);
         $turns = number(array_key_exists('turns', $input) ? $input['turns'] : $room['turns_per_player'], 1, 50);
-        $totalTurns = count($players) * $turns;
+        $db->prepare('DELETE FROM players WHERE room_id = ? AND active = 0')->execute([$room['id']]);
+        $totalTurns = count($activePlayers) * $turns;
         $turnIndex = (int) $room['turn_index'];
         // Keep turn IDs increasing while each game starts with the first player.
         $remainder = $turnIndex % $totalTurns;
@@ -215,15 +260,16 @@ try {
         if ($turnIndex + $totalTurns - 1 > 4294967295) {
             fail(409, 'This room has reached its game limit.');
         }
-        $db->prepare("UPDATE rooms SET phase = 'choosing', mode = ?, seconds_per_turn = ?, turns_per_player = ?, turn_index = ? WHERE id = ?")
+        $db->prepare("UPDATE rooms SET phase = 'choosing', mode = ?, seconds_per_turn = ?, turns_per_player = ?, turn_index = ?, turn_winner_id = NULL WHERE id = ?")
             ->execute([$mode, $seconds, $turns, $turnIndex, $room['id']]);
     } elseif ($action === 'restart' && $host && $room['phase'] === 'finished') {
         if ((int) $room['turn_index'] >= 4294967295) {
             fail(409, 'This room has reached its game limit.');
         }
         $db->prepare('UPDATE players SET score = 0 WHERE room_id = ?')->execute([$room['id']]);
+        $db->prepare('DELETE FROM players WHERE room_id = ? AND active = 0')->execute([$room['id']]);
         $db->prepare('DELETE FROM strokes WHERE room_id = ?')->execute([$room['id']]);
-        $db->prepare("UPDATE rooms SET phase = 'lobby', turn_index = turn_index + 1, answer = NULL, deadline = NULL, canvas_version = canvas_version + 1 WHERE id = ?")
+        $db->prepare("UPDATE rooms SET phase = 'lobby', turn_index = turn_index + 1, answer = NULL, deadline = NULL, turn_winner_id = NULL, canvas_version = canvas_version + 1 WHERE id = ?")
             ->execute([$room['id']]);
     } elseif ($action === 'choose' && $drawer && $room['phase'] === 'choosing') {
         $answer = text($input['answer'] ?? null, 160);
@@ -234,15 +280,15 @@ try {
         $correct = normalizedAnswer($guess) === normalizedAnswer($room['answer']);
         if ($correct) {
             $db->prepare('UPDATE players SET score = score + 1 WHERE id = ?')->execute([$me['id']]);
-            finishTurn($db, (int) $room['id']);
+            finishTurn($db, (int) $room['id'], (int) $me['id']);
         }
         $db->commit();
         echo json_encode(['correct' => $correct], JSON_THROW_ON_ERROR);
         exit;
-    } elseif ($action === 'correct' && $host && $room['phase'] === 'drawing') {
+    } elseif ($action === 'correct' && ($host || $drawer) && $room['phase'] === 'drawing') {
         $winner = number($input['playerId'] ?? null, 1, PHP_INT_MAX);
         $valid = false;
-        foreach ($players as $player) {
+        foreach ($activePlayers as $player) {
             if ((int) $player['id'] === $winner && (int) $player['id'] !== (int) currentPlayer($room, $players)['id']) {
                 $valid = true;
             }
@@ -251,16 +297,15 @@ try {
             fail(400, 'Choose a player other than the drawer.');
         }
         $db->prepare('UPDATE players SET score = score + 1 WHERE id = ?')->execute([$winner]);
-        finishTurn($db, (int) $room['id']);
+        finishTurn($db, (int) $room['id'], $winner);
     } elseif ($action === 'giveup' && $host && in_array($room['phase'], ['drawing', 'choosing'], true)) {
         finishTurn($db, (int) $room['id']);
     } elseif ($action === 'next' && $host && $room['phase'] === 'between') {
-        $next = (int) $room['turn_index'] + 1;
-        $totalTurns = count($players) * (int) $room['turns_per_player'];
-        if (((int) $room['turn_index'] % $totalTurns) + 1 >= $totalTurns) {
+        $next = nextActiveTurn($room, $players);
+        if ($next === null) {
             $db->prepare("UPDATE rooms SET phase = 'finished' WHERE id = ?")->execute([$room['id']]);
         } else {
-            $db->prepare("UPDATE rooms SET phase = 'choosing', turn_index = ?, answer = NULL WHERE id = ?")->execute([$next, $room['id']]);
+            $db->prepare("UPDATE rooms SET phase = 'choosing', turn_index = ?, answer = NULL, turn_winner_id = NULL WHERE id = ?")->execute([$next, $room['id']]);
         }
     } elseif ($action === 'stroke' && $drawer && $room['phase'] === 'drawing') {
         $stroke = $input['stroke'] ?? null;

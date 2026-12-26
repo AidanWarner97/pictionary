@@ -23,18 +23,24 @@ A browser-based drawing and guessing game using PHP and MariaDB. The host can ad
 
 For local development, set `PICTIONARY_CONFIG` and run `php -S 127.0.0.1:8000` from the application directory. The Presentation API and Google Cast generally require HTTPS outside localhost.
 
+### Upgrading an existing installation
+
+Back up the database, finish any games in progress, and run [`migrations/001-player-management.sql`](migrations/001-player-management.sql) **once** against the existing Pictionary database before deploying this version. In DirectAdmin, open phpMyAdmin, select that database, and run the file's statements in the SQL tab. Do not re-import `schema.sql` into an existing installation. New installations use `schema.sql` and do not need this migration.
+
 The database stores rooms, player names, scores, answers and drawing strokes. Room codes permit anyone with the code to see the public display and, before the game starts, join the room. Keep codes private if needed. No accounts are required; host and player credentials stay in browser local storage. Clearing site data or using **Leave this device** loses that device's identity, including host control. Reopening on the same device retains it.
 
 ## Playing
 
-1. Create a room and choose **Timed guessing** or **Full manual**, plus the number of drawing turns each player gets. Add shared-tablet players or give the room code to others so they can join on their own devices. Start when everyone is ready; the roster is then locked.
+1. Create a room and choose **Timed guessing** or **Full manual**, plus the number of drawing turns each player gets. Add shared-tablet players or give the room code to others so they can join on their own devices. Start when everyone is ready; new players cannot join during a game.
 2. Each drawer privately chooses a suggestion or types their own word and draws without writing the answer. Choose a colour from the swatches or use the custom colour picker. On narrow screens, swipe across the drawing tools and scroll the game controls to reach everything. The host's tablet is used for players the host added; joined players draw on their own devices.
-3. In timed mode, the first correct digital guess earns one point, or the host can award a point for an aloud guess. Matching ignores case and leading/trailing Unicode whitespace; other differences, including punctuation, must match exactly. A timed-out turn earns no point.
-4. In full manual mode, there is no timer and no digital guessing. The host selects the player who guessed correctly and presses **Guessed correctly**, or presses **Give up** to end the turn without a point.
+3. In timed mode, the first correct digital guess earns one point, or the host or current drawer can press **Got it** beside a player to award a point for an aloud guess. Matching ignores case and leading/trailing Unicode whitespace; other differences, including punctuation, must match exactly. A timed-out turn earns no point.
+4. In full manual mode, there is no timer and no digital guessing. The host or current drawer presses **Got it** beside the player who guessed correctly, or the host presses **Give up** to end the turn without a point.
 5. The answer is revealed between turns. The host advances to the next drawer or final scores. The host can skip a turn if the drawer is unavailable.
 6. On the final scores screen, the host can select **Restart game** to reset scores and return the same room and players to the lobby. Adjust the settings if needed, then start again.
 
-Each room supports 2–30 players, 1–50 drawing turns per player and, in timed mode, 1–3600 seconds per turn. There is a limit of 3,000 stroke segments per turn. Player pages poll approximately once a second; the TV display waits 250 ms between requests while drawing and one second between turns. Drawing segments are sent while drawing. Actual delay depends on the network, devices and hosting capacity.
+Use **Manage players** to rename people: the host can rename anyone, and joined players can rename themselves. The host can also kick anyone except the host. A kicked player loses access to that game; if the current drawer is kicked, the turn ends without a point. Future turns skip removed players, and the game ends if fewer than two remain. A kicked player can join again in the lobby using the room code.
+
+Each room supports 2–30 players, 1–50 drawing turns per player and, in timed mode, 1–3600 seconds per turn. There is a limit of 3,000 stroke segments per turn. Player pages poll approximately once a second; the TV display waits 100 ms between requests while drawing and one second between turns. Drawing segments are sent while drawing. Actual delay depends on the network, devices and hosting capacity.
 
 ## TV display and casting
 

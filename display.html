@@ -17,10 +17,11 @@
       <button>Show game</button>
     </form>
     <section id="display-game" hidden>
+      <div id="fireworks" class="fireworks" aria-hidden="true" hidden><span></span><span></span><span></span></div>
       <div class="game-heading"><div><span class="eyebrow" id="phase-label"></span><h1 id="game-title"></h1></div><div id="timer" class="timer"></div></div>
       <div id="display-layout" class="layout">
         <section id="board-wrap" class="board-wrap" hidden><canvas id="board" width="1000" height="650" aria-label="Live drawing"></canvas></section>
-        <section id="display-details" class="card"><p id="reveal"></p><h2>Scoreboard</h2><ol id="scores" class="scores"></ol><p id="next"></p></section>
+        <section id="display-details" class="card"><p id="reveal"></p><p id="winner-banner" class="winner-banner" hidden></p><h2>Scoreboard</h2><ol id="scores" class="scores"></ol><p id="next"></p></section>
       </div>
     </section>
   </main>

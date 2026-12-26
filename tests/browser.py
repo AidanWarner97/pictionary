@@ -182,7 +182,7 @@ with tempfile.TemporaryDirectory(prefix="pictionary-browser-") as profile:
             for selector, container in [
                 (".swatch[aria-label=White]", "#tools"),
                 ("#colour", "#tools"), ("#width", "#tools"), ("#clear", "#tools"),
-                ("#controls select", "#controls"),
+                ("#controls .winner-list button", "#controls"),
                 ("#controls > button", "#controls"),
             ]:
                 visible = execute("""
@@ -361,16 +361,18 @@ with tempfile.TemporaryDirectory(prefix="pictionary-browser-") as profile:
             return !pixels.some((value, index) => index % 4 === 3 && value > 0);
         """), "Cleared drawing remained on the TV display")
         select_window(host_window)
-        execute("""
-            const select = document.querySelector('#controls select');
-            select.value = select.options[1].value;
-            select.form.requestSubmit();
-        """)
+        execute("document.querySelector('#controls .winner-list button').click()")
         wait(lambda: execute("return document.querySelector('#controls').textContent.includes('secret word')"),
              "Manual score did not end the turn")
         select_window(display_window)
         wait(lambda: execute("return document.querySelector('#reveal').textContent.includes('secret word')"),
              "TV did not reveal the answer")
+        assert execute("return document.querySelector('#winner-banner').textContent") == "Guest got it!"
+        assert execute("""
+            const card = document.querySelector('#display-details').getBoundingClientRect();
+            const layout = document.querySelector('#display-layout').getBoundingClientRect();
+            return Math.abs((card.left + card.right) - (layout.left + layout.right)) < 2;
+        """), "TV scoreboard is not centred"
         assert "Guest" in execute("return document.querySelector('#scores').innerText")
         previous_count = execute("return window.stateRequests.length")
         wait(lambda: execute("return window.stateRequests.length") >= previous_count + 4,
@@ -399,6 +401,18 @@ with tempfile.TemporaryDirectory(prefix="pictionary-browser-") as profile:
         execute("Array.from(document.querySelectorAll('#controls button')).find(b => b.textContent === 'Final scores').click()")
         wait(lambda: execute("return !!Array.from(document.querySelectorAll('#controls button')).find(b => b.textContent === 'Restart game')"),
              "Restart button did not appear")
+        select_window(display_window)
+        wait(lambda: execute("return document.querySelector('#phase-label').textContent === 'Game over'"),
+             "TV did not show final scores")
+        assert execute("return document.querySelector('#winner-banner').textContent") == "Winner: Guest"
+        assert execute("return !document.querySelector('#fireworks').hidden")
+        assert execute("return document.querySelector('#scores .score-winner').textContent.includes('Guest')")
+        request("POST", prefix + "/goog/cdp/execute", {
+            "cmd": "Emulation.setEmulatedMedia",
+            "params": {"features": [{"name": "prefers-reduced-motion", "value": "reduce"}]},
+        })
+        assert execute("return getComputedStyle(document.querySelector('#fireworks')).display") == "none"
+        select_window(host_window)
         execute("Array.from(document.querySelectorAll('#controls button')).find(b => b.textContent === 'Restart game').click()")
         wait(lambda: execute("return !!document.querySelector('#controls select[name=mode]')"),
              "Restart did not return to the lobby")
@@ -426,6 +440,124 @@ with tempfile.TemporaryDirectory(prefix="pictionary-browser-") as profile:
         """)
         wait(lambda: execute("return /^0:4[0-5]$/.test(document.querySelector('#timer').textContent)"),
              "Updated timed settings did not apply")
+
+        players = execute("""
+            async function call(action, data, token = '') {
+                const response = await fetch('api.php', {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json', 'X-Game-Token': token},
+                    body: JSON.stringify({action, ...data})
+                });
+                if (!response.ok) throw new Error(await response.text());
+                return response.json();
+            }
+            return (async () => {
+                const host = await call('create', {name: 'Host', mode: 'manual', seconds: 60, turns: 1});
+                const guest = await call('join', {code: host.code, name: 'Guest'});
+                await call('add', {code: host.code, name: 'Shared'}, host.token);
+                return {host, guest: {code: host.code, token: guest.token}};
+            })();
+        """)
+        execute("localStorage.setItem('draw-together', JSON.stringify(arguments[0]))", players["host"])
+        second_host = request("POST", prefix + "/window/new", {"type": "tab"})["handle"]
+        select_window(second_host)
+        navigate(url)
+        wait(lambda: execute("return !document.querySelector('#game').hidden"), "Second host did not join")
+        execute("localStorage.setItem('draw-together', JSON.stringify(arguments[0]))", players["guest"])
+        guest_window = request("POST", prefix + "/window/new", {"type": "tab"})["handle"]
+        select_window(guest_window)
+        navigate(url)
+        wait(lambda: execute("return !document.querySelector('#game').hidden"), "Guest did not join on their device")
+        execute("""
+            document.querySelector('#player-management').open = true;
+            const form = document.querySelector('#player-list form');
+            form.querySelector('input').value = 'Artist';
+            form.requestSubmit();
+        """)
+        select_window(second_host)
+        wait(lambda: execute("return document.querySelector('#scores').textContent.includes('Artist')"),
+             "Guest rename did not reach the host")
+        execute("Array.from(document.querySelectorAll('#controls button')).find(b => b.textContent === 'Start game').click()")
+        wait(lambda: execute("return !!document.querySelector('#controls input[name=answer]')"),
+             "Host could not choose a word")
+        execute("""
+            const input = document.querySelector('#controls input[name=answer]');
+            input.value = 'First';
+            input.form.requestSubmit();
+        """)
+        wait(lambda: execute("return !!document.querySelector('#controls .winner-list button')"),
+             "Host did not see the player scoring list")
+        execute("""
+            Array.from(document.querySelectorAll('#controls .winner-list li'))
+                .find(item => item.textContent.includes('Artist')).querySelector('button').click();
+        """)
+        wait(lambda: execute("return document.querySelector('#controls').textContent.includes('Artist got it!')"),
+             "Turn winner was not shown on the host")
+        execute("Array.from(document.querySelectorAll('#controls button')).find(b => b.textContent === 'Next turn').click()")
+        select_window(guest_window)
+        wait(lambda: execute("return !!document.querySelector('#controls input[name=answer]')"),
+             "Guest drawer could not choose a word")
+        execute("""
+            const input = document.querySelector('#controls input[name=answer]');
+            input.value = 'Second';
+            input.form.requestSubmit();
+        """)
+        wait(lambda: execute("return !!document.querySelector('#controls .winner-list button')"),
+             "Guest drawer did not see the scoring list")
+        execute("""
+            Array.from(document.querySelectorAll('#controls .winner-list li'))
+                .find(item => item.textContent.includes('Host')).querySelector('button').click();
+        """)
+        wait(lambda: execute("return document.querySelector('#controls').textContent.includes('Host got it!')"),
+             "Guest drawer could not award a point")
+        select_window(second_host)
+        wait(lambda: execute("return document.querySelector('#controls').textContent.includes('Host got it!')"),
+             "Guest award did not reach the host")
+        execute("""
+            window.confirm = () => true;
+            document.querySelector('#player-management').open = true;
+            Array.from(document.querySelectorAll('#player-list form'))
+                .find(form => form.querySelector('input').value === 'Artist')
+                .querySelector('.kick-button').click();
+        """)
+        select_window(guest_window)
+        wait(lambda: execute("return !document.querySelector('#welcome').hidden && document.querySelector('#notice').textContent.includes('removed')"),
+             "Removed player was not returned to the welcome screen")
+
+        tie_room = execute("""
+            async function call(action, data, token = '') {
+                const response = await fetch('api.php', {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json', 'X-Game-Token': token},
+                    body: JSON.stringify({action, ...data})
+                });
+                if (!response.ok) throw new Error(await response.text());
+                return response.json();
+            }
+            return (async () => {
+                const host = await call('create', {name: 'Host', mode: 'manual', seconds: 60, turns: 1});
+                const base = {code: host.code, turn: 0};
+                await call('add', {...base, name: 'Guest'}, host.token);
+                const state = await call('state', base);
+                await call('start', base, host.token);
+                await call('choose', {...base, answer: 'First'}, host.token);
+                await call('correct', {...base, playerId: state.players[1].id}, host.token);
+                await call('next', base, host.token);
+                base.turn++;
+                await call('choose', {...base, answer: 'Second'}, host.token);
+                await call('correct', {...base, playerId: state.players[0].id}, host.token);
+                await call('next', base, host.token);
+                return host.code;
+            })();
+        """)
+        tie_window = request("POST", prefix + "/window/new", {"type": "tab"})["handle"]
+        select_window(tie_window)
+        navigate(url.rstrip("/") + "/display.html#room=" + tie_room)
+        wait(lambda: execute("return document.querySelector('#phase-label').textContent === 'Game over'"),
+             "Tied final scores did not appear")
+        assert execute("return document.querySelector('#winner-banner').textContent") == "Winners: Host, Guest"
+        assert execute("return document.querySelectorAll('#scores .score-winner').length") == 2
+        assert execute("return !document.querySelector('#fireworks').hidden")
         print("Browser host and TV display test passed.")
     finally:
         if session:

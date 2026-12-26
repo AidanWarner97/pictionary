@@ -40,11 +40,20 @@ async function update() {
     $('board-wrap').hidden = state.phase !== 'drawing';
     $('display-details').hidden = state.phase === 'drawing';
     $('reveal').textContent = state.answer ? `The answer was: ${state.answer}` : '';
+    const winnerBanner = $('winner-banner');
+    const turnWinner = state.players.find(player => player.id === state.turnWinnerId);
+    winnerBanner.hidden = true;
     if (state.phase === 'finished') {
       const highScore = Math.max(...state.players.map(player => player.score));
       const winners = state.players.filter(player => player.score === highScore).map(player => player.name);
-      $('next').textContent = `${winners.length > 1 ? 'Tie' : 'Winner'}: ${winners.join(', ')}`;
+      winnerBanner.textContent = `${winners.length > 1 ? 'Winners' : 'Winner'}: ${winners.join(', ')}`;
+      winnerBanner.hidden = false;
+      $('next').textContent = '';
     } else {
+      if (state.phase === 'between' && turnWinner) {
+        winnerBanner.textContent = `${turnWinner.name} got it!`;
+        winnerBanner.hidden = false;
+      }
       $('next').textContent = state.nextDrawer ? `Next drawer: ${state.nextDrawer}` : '';
     }
     if (state.phase === 'drawing') {
