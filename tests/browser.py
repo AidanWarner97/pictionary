@@ -157,18 +157,63 @@ with tempfile.TemporaryDirectory(prefix="pictionary-browser-") as profile:
         """)
         wait(lambda: execute("return !document.querySelector('#board-wrap').hidden"),
              "Drawing board did not appear")
-        request("POST", prefix + "/window/rect", {"width": 1024, "height": 768})
-        wait(lambda: execute("return innerWidth === 1024"), "Landscape viewport did not resize")
-        canvas_width = execute("return document.querySelector('#board').getBoundingClientRect().width / innerWidth")
-        assert canvas_width >= 0.70, f"Drawing pad is too narrow: {canvas_width:.0%} of the viewport"
-        request("POST", prefix + "/window/rect", {"width": 600, "height": 900})
-        wait(lambda: execute("return innerWidth === 600"), "Portrait viewport did not resize")
-        canvas_width = execute("return document.querySelector('#board').getBoundingClientRect().width / innerWidth")
-        assert canvas_width >= 0.90, f"Portrait drawing pad is too narrow: {canvas_width:.0%} of the viewport"
+        for width, height in [(1024, 768), (600, 900), (360, 640)]:
+            request("POST", prefix + "/window/rect", {"width": width, "height": height})
+            wait(lambda: execute("return innerWidth") == width, "Drawing viewport did not resize")
+            layout = execute("""
+                const canvas = document.querySelector('#board').getBoundingClientRect();
+                const board = document.querySelector('#board-wrap').getBoundingClientRect();
+                const tools = document.querySelector('#tools');
+                const controls = document.querySelector('#controls').getBoundingClientRect();
+                return {canvas: canvas.toJSON(), board: board.toJSON(),
+                    tools: tools.getBoundingClientRect().toJSON(),
+                    controls: controls.toJSON(), height: innerHeight,
+                    toolsClipped: tools.scrollHeight > tools.clientHeight + 1};
+            """)
+            assert layout["board"]["top"] >= 0 and layout["board"]["bottom"] <= layout["height"] + 1, layout
+            assert layout["tools"]["bottom"] <= layout["height"] + 1, layout
+            assert layout["controls"]["bottom"] <= layout["height"] + 1, layout
+            assert layout["canvas"]["width"] >= 150 and layout["canvas"]["height"] >= 90, layout
+            assert abs(layout["canvas"]["width"] / layout["canvas"]["height"] - 1000 / 650) < 0.02, layout
+            if width == 600:
+                assert layout["canvas"]["width"] >= 400, layout
+            if width >= 600:
+                assert not layout["toolsClipped"], layout
+            for selector, container in [
+                (".swatch[aria-label=White]", "#tools"),
+                ("#colour", "#tools"), ("#width", "#tools"), ("#clear", "#tools"),
+                ("#controls select", "#controls"),
+                ("#controls > button", "#controls"),
+            ]:
+                visible = execute("""
+                    const target = document.querySelector(arguments[0]);
+                    target.scrollIntoView({block: 'nearest', inline: 'nearest'});
+                    const rect = target.getBoundingClientRect();
+                    const parent = document.querySelector(arguments[1]).getBoundingClientRect();
+                    return rect.left >= parent.left - 1 && rect.right <= parent.right + 1 &&
+                        rect.top >= parent.top - 1 && rect.bottom <= parent.bottom + 1 &&
+                        rect.top >= 0 && rect.bottom <= innerHeight;
+                """, selector, container)
+                assert visible, f"{selector} is not reachable at {width}x{height}"
+            execute("""
+                document.querySelector('#tools').scrollLeft = 0;
+                document.querySelector('#controls').scrollTop = 0;
+                window.scrollTo(0, 0);
+            """)
         request("POST", prefix + "/window/rect", {"width": 1024, "height": 768})
         wait(lambda: execute("return innerWidth === 1024"), "Landscape viewport did not restore")
         assert execute("return document.querySelector('#timer').textContent") == ""
         assert execute("return !!Array.from(document.querySelectorAll('#controls button')).find(b => b.textContent === 'Give up')")
+        execute("document.querySelector('.swatch[aria-label=Red]').click()")
+        assert execute("return document.querySelector('#colour').value") == "#d83f3f"
+        assert execute("return document.querySelector('.swatch[aria-label=Red]').getAttribute('aria-pressed')") == "true"
+        execute("""
+            const picker = document.querySelector('#colour');
+            picker.value = '#123456';
+            picker.dispatchEvent(new Event('input'));
+        """)
+        assert execute("return !document.querySelector('.swatch[aria-pressed=true]')")
+        execute("document.querySelector('.swatch[aria-label=Red]').click()")
         host_window = request("GET", prefix + "/window")
         automatic_display = request("POST", prefix + "/window/new", {"type": "tab"})["handle"]
         select_window(automatic_display)
@@ -302,8 +347,11 @@ with tempfile.TemporaryDirectory(prefix="pictionary-browser-") as profile:
         wait(lambda: execute("""
             const pixels = document.querySelector('#board').getContext('2d')
                 .getImageData(0, 0, 1000, 650).data;
-            return pixels.some((value, index) => index % 4 === 3 && value > 0);
-        """), "Drawing did not reach the TV display")
+            for (let i = 0; i < pixels.length; i += 4) {
+                if (pixels[i] > 150 && pixels[i + 1] < 120 && pixels[i + 2] < 120 && pixels[i + 3] > 0) return true;
+            }
+            return false;
+        """), "Selected swatch colour did not reach the TV display")
         select_window(host_window)
         execute("document.querySelector('#clear').click()")
         select_window(display_window)

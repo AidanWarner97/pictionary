@@ -28,7 +28,7 @@ The database stores rooms, player names, scores, answers and drawing strokes. Ro
 ## Playing
 
 1. Create a room and choose **Timed guessing** or **Full manual**, plus the number of drawing turns each player gets. Add shared-tablet players or give the room code to others so they can join on their own devices. Start when everyone is ready; the roster is then locked.
-2. Each drawer privately chooses a suggestion or types their own word and draws without writing the answer. The host's tablet is used for players the host added; joined players draw on their own devices.
+2. Each drawer privately chooses a suggestion or types their own word and draws without writing the answer. Choose a colour from the swatches or use the custom colour picker. On narrow screens, swipe across the drawing tools and scroll the game controls to reach everything. The host's tablet is used for players the host added; joined players draw on their own devices.
 3. In timed mode, the first correct digital guess earns one point, or the host can award a point for an aloud guess. Matching ignores case and leading/trailing Unicode whitespace; other differences, including punctuation, must match exactly. A timed-out turn earns no point.
 4. In full manual mode, there is no timer and no digital guessing. The host selects the player who guessed correctly and presses **Guessed correctly**, or presses **Give up** to end the turn without a point.
 5. The answer is revealed between turns. The host advances to the next drawer or final scores. The host can skip a turn if the drawer is unavailable.

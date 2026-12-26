@@ -40,9 +40,20 @@
           <section id="controls" class="card"></section>
           <section id="board-wrap" class="board-wrap" hidden>
             <div class="board-header"><strong>Drawing board</strong><span>Remember: no writing the answer!</span></div>
-            <canvas id="board" width="1000" height="650" aria-label="Drawing board"></canvas>
+            <div class="canvas-space"><canvas id="board" width="1000" height="650" aria-label="Drawing board"></canvas></div>
             <div id="tools" class="tools" hidden>
-              <label>Colour <input type="color" id="colour" value="#172d43"></label>
+              <div class="swatches" role="group" aria-label="Drawing colours">
+                <button type="button" class="swatch" data-colour="#172d43" style="--swatch:#172d43" aria-label="Dark blue" aria-pressed="true" title="Dark blue"></button>
+                <button type="button" class="swatch" data-colour="#000000" style="--swatch:#000000" aria-label="Black" aria-pressed="false" title="Black"></button>
+                <button type="button" class="swatch" data-colour="#d83f3f" style="--swatch:#d83f3f" aria-label="Red" aria-pressed="false" title="Red"></button>
+                <button type="button" class="swatch" data-colour="#ef7c24" style="--swatch:#ef7c24" aria-label="Orange" aria-pressed="false" title="Orange"></button>
+                <button type="button" class="swatch" data-colour="#f2c51c" style="--swatch:#f2c51c" aria-label="Yellow" aria-pressed="false" title="Yellow"></button>
+                <button type="button" class="swatch" data-colour="#278451" style="--swatch:#278451" aria-label="Green" aria-pressed="false" title="Green"></button>
+                <button type="button" class="swatch" data-colour="#2b65d9" style="--swatch:#2b65d9" aria-label="Blue" aria-pressed="false" title="Blue"></button>
+                <button type="button" class="swatch" data-colour="#8c48b7" style="--swatch:#8c48b7" aria-label="Purple" aria-pressed="false" title="Purple"></button>
+                <button type="button" class="swatch" data-colour="#ffffff" style="--swatch:#ffffff" aria-label="White" aria-pressed="false" title="White"></button>
+              </div>
+              <label>Custom colour <input type="color" id="colour" value="#172d43"></label>
               <label>Brush <input type="range" id="width" min="1" max="30" value="5"></label>
               <button id="clear" class="secondary" type="button">Clear drawing</button>
             </div>

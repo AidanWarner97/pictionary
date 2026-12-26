@@ -79,6 +79,7 @@ $('leave').addEventListener('click', () => {
   credentials = null;
   state = null;
   canvasState = null;
+  document.body.classList.remove('drawing-mode');
   $('game').hidden = true;
   $('welcome').hidden = false;
   $('room-label').textContent = '';
@@ -241,6 +242,7 @@ async function update() {
     $('sharing').hidden = !state.isHost;
     $('board-wrap').hidden = state.phase !== 'drawing';
     $('tools').hidden = !(state.phase === 'drawing' && state.isDrawer);
+    document.body.classList.toggle('drawing-mode', state.phase === 'drawing' && state.isDrawer);
     const key = `${state.phase}:${state.turn}:${state.isDrawer}:${state.isHost}:${state.myId}`;
     if (viewKey !== key) {
       renderControls(state);
@@ -300,6 +302,19 @@ function endStroke(event) {
 canvas.addEventListener('pointerup', endStroke);
 canvas.addEventListener('pointercancel', endStroke);
 setInterval(() => { if (drawing && points.length > 1) flushPoints(); }, 150);
+const colourInput = $('colour');
+const swatches = document.querySelectorAll('.swatch');
+function updateSwatches() {
+  swatches.forEach(swatch => {
+    swatch.setAttribute('aria-pressed', String(swatch.dataset.colour === colourInput.value.toLowerCase()));
+  });
+}
+swatches.forEach(swatch => swatch.addEventListener('click', () => {
+  colourInput.value = swatch.dataset.colour;
+  updateSwatches();
+}));
+colourInput.addEventListener('input', updateSwatches);
+colourInput.addEventListener('change', updateSwatches);
 $('clear').addEventListener('click', safely(async () => {
   await strokeQueue;
   await act('clear');
