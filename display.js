@@ -102,4 +102,21 @@ async function poll() {
   setTimeout(poll, pollDelay);
 }
 
+function connectFromFragment() {
+  const roomFromUrl = new URLSearchParams(location.hash.slice(1)).get('room');
+  if (roomFromUrl === null) return;
+  history.replaceState(null, '', location.pathname + location.search);
+  sessionStorage.removeItem('draw-together-display');
+  code = '';
+  canvasState = null;
+  phase = null;
+  pollDelay = 1000;
+  $('display-join').hidden = false;
+  $('display-game').hidden = true;
+  $('room-label').textContent = '';
+  connect(roomFromUrl);
+}
+
+window.addEventListener('hashchange', connectFromFragment);
+connectFromFragment();
 poll();

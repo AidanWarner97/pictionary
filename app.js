@@ -310,9 +310,12 @@ $('present').addEventListener('click', safely(async () => {
   if (!('presentation' in navigator) || !window.PresentationRequest) {
     throw new Error('Presentation is not supported here. Try Google Cast or the TV-browser display.');
   }
-  const presentation = new PresentationRequest(new URL('display.html', location.href).href);
+  const roomCode = credentials.code;
+  const displayUrl = new URL('display.html', location.href);
+  displayUrl.hash = new URLSearchParams({room: roomCode}).toString();
+  const presentation = new PresentationRequest(displayUrl.href);
   const connection = await presentation.start();
-  connection.send(JSON.stringify({code: credentials.code}));
+  connection.send(JSON.stringify({code: roomCode}));
   connection.addEventListener('close', () => notice('Presentation disconnected. Reconnect or use the TV-browser display.'));
   notice('Presentation connected.');
 }));

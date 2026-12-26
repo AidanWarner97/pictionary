@@ -40,7 +40,7 @@ Each room supports 2–30 players, 1–50 drawing turns per player and, in timed
 
 The host can open the separate display in three ways:
 
-- **Presentation API:** press **Present to a screen** and choose a compatible device. Availability and compatibility depend on the Android browser and receiver. If the browser does not support it or the connection fails, use another method.
+- **Presentation API:** press **Present to a screen** and choose a compatible device. The display should join the room automatically. Availability and compatibility depend on the Android browser and receiver. If the browser does not support it or the connection fails, use another method.
 - **Google Cast:** register a **Custom Web Receiver** with Google and set its receiver URL to `https://games.awarner.co.uk/pictionary/display.html?cast=1`. Put the resulting application ID in `cast_app_id` in the external configuration. Register the Cast device for testing before publishing the receiver, then reload the host page and press **Google Cast**. Google may charge a developer registration fee. See [Google's registration guide](https://developers.google.com/cast/docs/registration) and [Web Sender setup](https://developers.google.com/cast/docs/web_sender).
 - **TV browser:** open `https://games.awarner.co.uk/pictionary/display.html` in the TV's browser and enter the room code.
 

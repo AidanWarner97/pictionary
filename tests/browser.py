@@ -8,6 +8,7 @@ import subprocess
 import tempfile
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 url = os.environ.get("PICTIONARY_TEST_BASE_URL")
@@ -134,7 +135,11 @@ with tempfile.TemporaryDirectory(prefix="pictionary-browser-") as profile:
         wait(lambda: execute("return !!window.presentationMessage"), "Presentation sender did not send the room")
         message = json.loads(execute("return window.presentationMessage"))
         assert message == {"code": room}
-        assert execute("return window.presentationUrl").endswith("/display.html")
+        presentation_url = execute("return window.presentationUrl")
+        parsed_url = urllib.parse.urlsplit(presentation_url)
+        assert parsed_url.path.endswith("/display.html")
+        assert parsed_url.query == ""
+        assert urllib.parse.parse_qs(parsed_url.fragment) == {"room": [room]}
         execute("""
             const form = document.querySelector('#controls form');
             form.querySelector('input').value = 'Guest';
@@ -165,6 +170,39 @@ with tempfile.TemporaryDirectory(prefix="pictionary-browser-") as profile:
         assert execute("return document.querySelector('#timer').textContent") == ""
         assert execute("return !!Array.from(document.querySelectorAll('#controls button')).find(b => b.textContent === 'Give up')")
         host_window = request("GET", prefix + "/window")
+        automatic_display = request("POST", prefix + "/window/new", {"type": "tab"})["handle"]
+        select_window(automatic_display)
+        preload = request("POST", prefix + "/goog/cdp/execute", {
+            "cmd": "Page.addScriptToEvaluateOnNewDocument",
+            "params": {"source": """
+                sessionStorage.setItem('draw-together-display', 'DEADBEEF');
+                Object.defineProperty(navigator, 'presentation', {value: undefined, configurable: true});
+            """},
+        })
+        navigate(presentation_url)
+        wait(lambda: execute("return !document.querySelector('#display-game').hidden"),
+             "Presented display did not automatically join the room")
+        assert execute("return document.querySelector('#room-label').textContent") == f"Room {room}"
+        assert execute("return location.hash") == ""
+        assert execute("return sessionStorage.getItem('draw-together-display')") == room
+        assert "secret word" not in execute("return document.body.innerText")
+        request("POST", prefix + "/goog/cdp/execute", {
+            "cmd": "Page.removeScriptToEvaluateOnNewDocument",
+            "params": {"identifier": preload["identifier"]},
+        })
+        request("POST", prefix + "/refresh", {})
+        wait(lambda: execute("return !document.querySelector('#display-game').hidden"),
+             "Presented display did not reconnect after refresh")
+        assert execute("return document.querySelector('#room-label').textContent") == f"Room {room}"
+        navigate(url.rstrip("/") + "/display.html#room=INVALID")
+        wait(lambda: execute("return document.querySelector('#notice').textContent.includes('valid room code')"),
+             "Invalid presentation room was not reported")
+        assert execute("return document.querySelector('#display-game').hidden")
+        assert execute("return sessionStorage.getItem('draw-together-display')") is None
+        navigate(presentation_url)
+        wait(lambda: execute("return !document.querySelector('#display-game').hidden"),
+             "Display did not join after a presentation URL change")
+        assert execute("return document.querySelector('#room-label').textContent") == f"Room {room}"
         display_window = request("POST", prefix + "/window/new", {"type": "tab"})["handle"]
         select_window(display_window)
         request("POST", prefix + "/goog/cdp/execute", {
