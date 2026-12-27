@@ -86,6 +86,17 @@ with tempfile.TemporaryDirectory(prefix="pictionary-browser-") as profile:
             request("POST", prefix + "/window", {"handle": handle})
 
         navigate(url)
+        for width, height in [(1280, 900), (1024, 768), (600, 900), (360, 640)]:
+            request("POST", prefix + "/window/rect", {"width": width, "height": height})
+            wait(lambda: execute("return innerWidth") == width, "Welcome viewport did not resize")
+            widths = execute("""
+                return {
+                    header: document.querySelector('.topbar').getBoundingClientRect().width,
+                    cards: document.querySelector('.cards').getBoundingClientRect().width
+                };
+            """)
+            assert abs(widths["header"] - widths["cards"]) < 1, widths
+        request("POST", prefix + "/window/rect", {"width": 1280, "height": 900})
         execute("""
             document.querySelector('#create-form [name=name]').value = 'Host';
             document.querySelector('#mode').value = 'manual';
@@ -93,6 +104,128 @@ with tempfile.TemporaryDirectory(prefix="pictionary-browser-") as profile:
         """)
         wait(lambda: execute("return !document.querySelector('#game').hidden"), "Room was not created")
         room = execute("return document.querySelector('#room-code').textContent")
+        for width, height in [(1024, 768), (360, 640), (320, 640)]:
+            request("POST", prefix + "/window/rect", {"width": width, "height": height})
+            wait(lambda: execute("return innerWidth") == width, "Lobby viewport did not resize")
+            layout = execute("""
+                const heading = document.querySelector('.lobby-heading').getBoundingClientRect();
+                const title = document.querySelector('.lobby-heading h2').getBoundingClientRect();
+                const button = document.querySelector('#share-room').getBoundingClientRect();
+                return {heading: heading.toJSON(), title: title.toJSON(), button: button.toJSON(),
+                    label: document.querySelector('#share-room').getAttribute('aria-label')};
+            """)
+            assert layout["label"] == "Share room"
+            assert layout["button"]["width"] >= 44 and layout["button"]["height"] >= 44, layout
+            assert layout["title"]["right"] <= layout["button"]["left"], layout
+            assert abs((layout["title"]["top"] + layout["title"]["bottom"]) -
+                       (layout["button"]["top"] + layout["button"]["bottom"])) < 2, layout
+            assert abs(layout["heading"]["right"] - layout["button"]["right"]) < 1, layout
+        request("POST", prefix + "/window/rect", {"width": 1280, "height": 900})
+        execute("""
+            Object.defineProperty(navigator, 'share', {configurable: true, value: async data => {
+                window.sharedInvitation = data;
+            }});
+            document.querySelector('#share-room').click();
+        """)
+        wait(lambda: execute("return !!window.sharedInvitation"), "Native sharing did not open")
+        invitation = execute("return window.sharedInvitation.url")
+        parsed_invitation = urllib.parse.urlsplit(invitation)
+        assert parsed_invitation.path == urllib.parse.urlsplit(url).path
+        assert not parsed_invitation.query
+        assert urllib.parse.parse_qs(parsed_invitation.fragment) == {"join": [room]}
+        execute("""
+            Object.defineProperty(navigator, 'share', {configurable: true, value: undefined});
+            Object.defineProperty(navigator, 'clipboard', {configurable: true, value: {
+                writeText: async text => { window.copiedInvitation = text; }
+            }});
+            document.querySelector('#share-room').click();
+        """)
+        wait(lambda: execute("return !!window.copiedInvitation"), "Invitation was not copied")
+        assert execute("return window.copiedInvitation") == invitation
+        execute("""
+            navigator.clipboard.writeText = async () => { throw new Error('Clipboard denied'); };
+            document.querySelector('#share-room').click();
+        """)
+        wait(lambda: execute("return !document.querySelector('#invite-link').parentElement.hidden"),
+             "Manual copy fallback did not appear")
+        assert execute("return document.querySelector('#invite-link').value") == invitation
+        assert execute("return document.querySelector('#controls [role=status]').textContent.includes('Could not copy')")
+        execute("""
+            Object.defineProperty(navigator, 'share', {configurable: true, value: async () => {
+                throw new DOMException('Cancelled', 'AbortError');
+            }});
+            document.querySelector('#share-room').click();
+        """)
+        wait(lambda: execute("return document.querySelector('#invite-link').parentElement.hidden"),
+             "Cancelled share left the manual fallback visible")
+        assert execute("return document.querySelector('#controls [role=status]').hidden")
+        execute("""
+            Object.defineProperty(navigator, 'share', {configurable: true, value: async () => {
+                throw new Error('Share failed');
+            }});
+            document.querySelector('#share-room').click();
+        """)
+        wait(lambda: execute("return !document.querySelector('#invite-link').parentElement.hidden"),
+             "Share failure did not offer manual copying")
+        assert execute("return document.querySelector('#invite-link').value") == invitation
+        assert execute("return document.querySelector('#controls [role=status]').textContent.includes('Could not open')")
+        execute("""
+            Object.defineProperty(navigator, 'share', {configurable: true, value: undefined});
+            Object.defineProperty(navigator, 'clipboard', {configurable: true, value: undefined});
+            document.querySelector('#share-room').click();
+        """)
+        assert execute("return document.querySelector('#invite-link').value") == invitation
+        assert execute("return document.querySelector('#controls [role=status]').textContent.includes('unavailable')")
+
+        host_window = request("GET", prefix + "/window")
+        host_credentials = execute("return localStorage.getItem('draw-together')")
+        existing_window = request("POST", prefix + "/window/new", {"type": "tab"})["handle"]
+        select_window(existing_window)
+        other_room = "00000000" if room != "00000000" else "FFFFFFFF"
+        navigate(url + "#join=" + other_room)
+        wait(lambda: execute("return !document.querySelector('#game').hidden"),
+             "Existing room was not restored")
+        assert execute("return document.querySelector('#room-code').textContent") == room
+        assert execute("return document.querySelector('#join-form [name=code]').value") == other_room
+        assert "already in a room" in execute("return document.querySelector('#notice').textContent")
+        execute("window.confirm = () => true; document.querySelector('#leave').click()")
+        assert execute("return !document.querySelector('#welcome').hidden")
+        assert execute("return document.querySelector('#join-form [name=code]').value") == other_room
+        assert not execute("return document.querySelector('#notice').textContent")
+        execute("localStorage.setItem('draw-together', arguments[0])", host_credentials)
+        request("DELETE", prefix + "/window")
+        select_window(host_window)
+        invite_window = request("POST", prefix + "/window/new", {"type": "tab"})["handle"]
+        select_window(invite_window)
+        request("POST", prefix + "/goog/cdp/execute", {
+            "cmd": "Page.addScriptToEvaluateOnNewDocument",
+            "params": {"source": """
+                const values = {};
+                Object.defineProperty(window, 'localStorage', {value: {
+                    getItem: key => values[key] ?? null,
+                    setItem: (key, value) => { values[key] = String(value); },
+                    removeItem: key => { delete values[key]; }
+                }});
+            """},
+        })
+        navigate(url + "#join=invalid")
+        assert "invalid room code" in execute("return document.querySelector('#notice').textContent")
+        navigate(invitation)
+        wait(lambda: execute("return document.querySelector('#join-form [name=code]').value") == room,
+             "Invitation did not fill the room code")
+        execute("""
+            document.querySelector('#join-form [name=name]').value = 'Invited player';
+            document.querySelector('#join-form').requestSubmit();
+        """)
+        wait(lambda: execute("return !document.querySelector('#game').hidden"),
+             "Invited player could not join")
+        assert execute("return !!document.querySelector('#share-room')"), "Joined player cannot share the room"
+        select_window(host_window)
+        wait(lambda: execute("return document.querySelector('#scores').textContent.includes('Invited player')"),
+             "Invited player did not appear in the room")
+        execute("return act('kick', {playerId: state.players.find(player => player.name === 'Invited player').id})")
+        wait(lambda: execute("return document.querySelectorAll('#scores li').length") == 1,
+             "Test player was not removed")
         execute("""
             const originalAppend = document.head.append.bind(document.head);
             document.head.append = node => {
@@ -163,7 +296,7 @@ with tempfile.TemporaryDirectory(prefix="pictionary-browser-") as profile:
         """)
         wait(lambda: execute("return !document.querySelector('#board-wrap').hidden"),
              "Drawing board did not appear")
-        for width, height in [(1024, 768), (600, 900), (360, 640)]:
+        for width, height in [(1024, 768), (701, 768), (600, 900), (360, 640), (320, 640)]:
             request("POST", prefix + "/window/rect", {"width": width, "height": height})
             wait(lambda: execute("return innerWidth") == width, "Drawing viewport did not resize")
             layout = execute("""
@@ -171,11 +304,25 @@ with tempfile.TemporaryDirectory(prefix="pictionary-browser-") as profile:
                 const board = document.querySelector('#board-wrap').getBoundingClientRect();
                 const tools = document.querySelector('#tools');
                 const controls = document.querySelector('#controls').getBoundingClientRect();
+                const label = document.querySelector('#room-label');
+                const originalLabel = label.textContent;
+                label.textContent = 'Room ABCDEFGH';
+                const header = document.querySelector('.topbar').getBoundingClientRect();
+                const brand = document.querySelector('.brand').getBoundingClientRect();
+                const room = label.getBoundingClientRect();
+                label.textContent = originalLabel;
                 return {canvas: canvas.toJSON(), board: board.toJSON(),
                     tools: tools.getBoundingClientRect().toJSON(),
                     controls: controls.toJSON(), height: innerHeight,
+                    header: header.toJSON(), brand: brand.toJSON(), room: room.toJSON(),
                     toolsClipped: tools.scrollHeight > tools.clientHeight + 1};
             """)
+            assert layout["header"]["width"] < width, layout
+            assert layout["brand"]["right"] <= layout["room"]["left"] + 1, layout
+            assert layout["room"]["right"] <= layout["header"]["right"], layout
+            if width > 750:
+                assert abs((layout["brand"]["left"] + layout["brand"]["right"]) -
+                           (layout["header"]["left"] + layout["header"]["right"])) < 2, layout
             assert layout["board"]["top"] >= 0 and layout["board"]["bottom"] <= layout["height"] + 1, layout
             assert layout["tools"]["bottom"] <= layout["height"] + 1, layout
             assert layout["controls"]["bottom"] <= layout["height"] + 1, layout

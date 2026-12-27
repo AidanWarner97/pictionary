@@ -64,6 +64,20 @@ function safely(fn) {
 $('mode').addEventListener('change', () => {
   $('seconds-field').hidden = $('mode').value === 'manual';
 });
+function applyInvite() {
+  const inviteParams = new URLSearchParams(location.hash.slice(1));
+  if (!inviteParams.has('join')) return;
+  const inviteCode = inviteParams.get('join').trim().toUpperCase();
+  if (/^[A-F0-9]{8}$/.test(inviteCode)) {
+    $('join-form').elements.code.value = inviteCode;
+    notice(credentials && credentials.code !== inviteCode
+      ? 'This device is already in a room. Leave it before joining the invited room.' : '');
+  } else {
+    notice('The invitation contains an invalid room code.');
+  }
+}
+applyInvite();
+window.addEventListener('hashchange', applyInvite);
 $('create-form').addEventListener('submit', safely(async event => {
   event.preventDefault();
   const fields = new FormData(event.currentTarget);
@@ -94,6 +108,7 @@ $('leave').addEventListener('click', () => {
   $('game').hidden = true;
   $('welcome').hidden = false;
   $('room-label').textContent = '';
+  applyInvite();
 });
 
 function controlForm(label, fieldName, submitText, callback) {
@@ -167,8 +182,73 @@ function renderControls(s) {
   const controls = $('controls');
   controls.replaceChildren();
   if (s.phase === 'lobby') {
-    controls.append(element('h2', 'Players are joining'));
-    controls.append(element('p', `Share room code ${s.code}. Players can join on their devices.`));
+    const lobbyHeading = element('div', undefined, 'lobby-heading');
+    lobbyHeading.append(element('h2', 'Players are joining'));
+    const shareStatus = element('p');
+    shareStatus.setAttribute('role', 'status');
+    shareStatus.hidden = true;
+    const linkLabel = element('label', 'Room link (copy it manually)');
+    linkLabel.hidden = true;
+    const linkInput = document.createElement('input');
+    linkInput.id = 'invite-link';
+    linkInput.readOnly = true;
+    linkLabel.append(linkInput);
+    const shareRoom = button('', safely(async () => {
+      const invite = new URL('./', location.href);
+      invite.hash = new URLSearchParams({join: s.code}).toString();
+      const url = invite.href;
+      shareStatus.textContent = '';
+      shareStatus.hidden = true;
+      linkLabel.hidden = true;
+      const showLink = message => {
+        shareStatus.textContent = message;
+        shareStatus.hidden = false;
+        linkInput.value = url;
+        linkLabel.hidden = false;
+        linkInput.focus();
+        linkInput.select();
+      };
+      if (navigator.share) {
+        try {
+          await navigator.share({title: 'Draw Together', text: `Join my game of Draw Together! Room ${s.code}`, url});
+        } catch (error) {
+          if (error.name !== 'AbortError') showLink('Could not open sharing. Copy the room link below instead.');
+        }
+      } else if (navigator.clipboard?.writeText) {
+        try {
+          await navigator.clipboard.writeText(url);
+          shareStatus.textContent = 'Room link copied.';
+          shareStatus.hidden = false;
+        } catch {
+          showLink('Could not copy the room link. Copy it manually below.');
+        }
+      } else {
+        showLink('Sharing and clipboard access are unavailable. Copy the room link below.');
+      }
+    }), 'secondary share-room');
+    shareRoom.id = 'share-room';
+    shareRoom.setAttribute('aria-label', 'Share room');
+    shareRoom.title = 'Share room';
+    const icon = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    icon.setAttribute('viewBox', '0 0 24 24');
+    icon.setAttribute('aria-hidden', 'true');
+    const lines = document.createElementNS(icon.namespaceURI, 'path');
+    lines.setAttribute('d', 'M6 12 18 5M6 12l12 7');
+    lines.setAttribute('stroke', 'currentColor');
+    lines.setAttribute('stroke-width', '2');
+    icon.append(lines);
+    [[6, 12], [18, 5], [18, 19]].forEach(([x, y]) => {
+      const circle = document.createElementNS(icon.namespaceURI, 'circle');
+      circle.setAttribute('cx', x);
+      circle.setAttribute('cy', y);
+      circle.setAttribute('r', '3');
+      circle.setAttribute('fill', 'currentColor');
+      icon.append(circle);
+    });
+    shareRoom.append(icon);
+    lobbyHeading.append(shareRoom);
+    controls.append(lobbyHeading, element('p', `Share room code ${s.code}. Players can join on their devices.`),
+      shareStatus, linkLabel);
     if (s.isHost || s.myPlayerIds.length) {
       const add = controlForm('Add someone on this device', 'name', 'Add player', name => act('add', {name}));
       controls.append(add.form);
