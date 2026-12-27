@@ -148,6 +148,12 @@ with tempfile.TemporaryDirectory(prefix="pictionary-browser-") as profile:
         wait(lambda: execute("return document.querySelectorAll('#scores li').length") == 2,
              "Player was not added")
         execute("Array.from(document.querySelectorAll('#controls button')).find(b => b.textContent === 'Start game').click()")
+        wait(lambda: execute("return document.querySelector('#handover').open"), "Shared device did not request a handover")
+        assert not execute("return !!document.querySelector('#controls input[name=answer]')")
+        assert execute("return !document.querySelector('#handover').dispatchEvent(new Event('cancel', {cancelable: true}))")
+        request("POST", prefix + "/refresh", {})
+        wait(lambda: execute("return document.querySelector('#handover').open"), "Handover did not survive refresh")
+        execute("document.querySelector('#ready').click()")
         wait(lambda: execute("return !!document.querySelector('#controls input[name=answer]')"),
              "Drawer could not choose a word")
         execute("""
@@ -361,13 +367,14 @@ with tempfile.TemporaryDirectory(prefix="pictionary-browser-") as profile:
             return !pixels.some((value, index) => index % 4 === 3 && value > 0);
         """), "Cleared drawing remained on the TV display")
         select_window(host_window)
+        winner = execute("return document.querySelector('#controls .winner-list li span').textContent")
         execute("document.querySelector('#controls .winner-list button').click()")
         wait(lambda: execute("return document.querySelector('#controls').textContent.includes('secret word')"),
              "Manual score did not end the turn")
         select_window(display_window)
         wait(lambda: execute("return document.querySelector('#reveal').textContent.includes('secret word')"),
              "TV did not reveal the answer")
-        assert execute("return document.querySelector('#winner-banner').textContent") == "Guest got it!"
+        assert execute("return document.querySelector('#winner-banner').textContent") == f"{winner} got it!"
         assert execute("""
             const card = document.querySelector('#display-details').getBoundingClientRect();
             const layout = document.querySelector('#display-layout').getBoundingClientRect();
@@ -386,6 +393,8 @@ with tempfile.TemporaryDirectory(prefix="pictionary-browser-") as profile:
         wait(lambda: execute("return !!Array.from(document.querySelectorAll('#controls button')).find(b => b.textContent === 'Next turn')"),
              "Next turn control did not appear")
         execute("Array.from(document.querySelectorAll('#controls button')).find(b => b.textContent === 'Next turn').click()")
+        wait(lambda: execute("return document.querySelector('#handover').open"), "Second drawer did not get a handover")
+        execute("document.querySelector('#ready').click()")
         wait(lambda: execute("return !!document.querySelector('#controls input[name=answer]')"),
              "Second drawer could not choose a word")
         execute("""
@@ -404,9 +413,9 @@ with tempfile.TemporaryDirectory(prefix="pictionary-browser-") as profile:
         select_window(display_window)
         wait(lambda: execute("return document.querySelector('#phase-label').textContent === 'Game over'"),
              "TV did not show final scores")
-        assert execute("return document.querySelector('#winner-banner').textContent") == "Winner: Guest"
+        assert execute("return document.querySelector('#winner-banner').textContent") == f"Winner: {winner}"
         assert execute("return !document.querySelector('#fireworks').hidden")
-        assert execute("return document.querySelector('#scores .score-winner').textContent.includes('Guest')")
+        assert execute("return document.querySelector('#scores .score-winner').textContent.includes(arguments[0])", winner)
         request("POST", prefix + "/goog/cdp/execute", {
             "cmd": "Emulation.setEmulatedMedia",
             "params": {"features": [{"name": "prefers-reduced-motion", "value": "reduce"}]},
@@ -431,6 +440,8 @@ with tempfile.TemporaryDirectory(prefix="pictionary-browser-") as profile:
             document.querySelector('#controls input[name=turns]').value = '2';
             mode.form.requestSubmit();
         """)
+        wait(lambda: execute("return document.querySelector('#handover').open"), "Restarted shared device did not get a handover")
+        execute("document.querySelector('#ready').click()")
         wait(lambda: execute("return !!document.querySelector('#controls input[name=answer]')"),
              "Restarted game did not start with the first drawer")
         execute("""
@@ -474,29 +485,50 @@ with tempfile.TemporaryDirectory(prefix="pictionary-browser-") as profile:
             form.querySelector('input').value = 'Artist';
             form.requestSubmit();
         """)
+        execute("""
+            const form = document.querySelector('#controls form');
+            form.querySelector('input').value = 'Buddy';
+            form.requestSubmit();
+        """)
         select_window(second_host)
-        wait(lambda: execute("return document.querySelector('#scores').textContent.includes('Artist')"),
-             "Guest rename did not reach the host")
-        execute("Array.from(document.querySelectorAll('#controls button')).find(b => b.textContent === 'Start game').click()")
-        wait(lambda: execute("return !!document.querySelector('#controls input[name=answer]')"),
-             "Host could not choose a word")
+        wait(lambda: execute("return document.querySelector('#scores').textContent.includes('Artist') && document.querySelector('#scores').textContent.includes('Buddy')"),
+             "Guest rename and shared player did not reach the host")
         execute("""
-            const input = document.querySelector('#controls input[name=answer]');
-            input.value = 'First';
-            input.form.requestSubmit();
+            document.querySelector('#player-management').open = true;
+            const select = document.querySelector('#player-list select');
+            select.value = Array.from(select.options).find(option => option.textContent === 'Buddy').value;
+            select.form.requestSubmit();
         """)
-        wait(lambda: execute("return !!document.querySelector('#controls .winner-list button')"),
-             "Host did not see the player scoring list")
-        execute("""
-            Array.from(document.querySelectorAll('#controls .winner-list li'))
-                .find(item => item.textContent.includes('Artist')).querySelector('button').click();
-        """)
-        wait(lambda: execute("return document.querySelector('#controls').textContent.includes('Artist got it!')"),
-             "Turn winner was not shown on the host")
-        execute("Array.from(document.querySelectorAll('#controls button')).find(b => b.textContent === 'Next turn').click()")
         select_window(guest_window)
-        wait(lambda: execute("return !!document.querySelector('#controls input[name=answer]')"),
-             "Guest drawer could not choose a word")
+        wait(lambda: execute("return document.querySelector('#transfer-status').textContent.includes('Move Buddy')"),
+             "Transfer approval did not appear on the current device")
+        assert execute("return state.myPlayerIds.length") == 2
+        execute("Array.from(document.querySelectorAll('#transfer-status button')).find(b => b.textContent === 'Approve move').click()")
+        wait(lambda: execute("return state.myPlayerIds.length === 1"), "Approved player did not leave the old device")
+        select_window(second_host)
+        wait(lambda: execute("return document.querySelector('#transfer-status').textContent.includes('Buddy now uses this device')"),
+             "Transfer approval did not reach the new device")
+        execute("Array.from(document.querySelectorAll('#transfer-status button')).find(b => b.textContent === 'Dismiss').click()")
+        execute("Array.from(document.querySelectorAll('#controls button')).find(b => b.textContent === 'Start game').click()")
+        wait(lambda: execute("return state.phase === 'choosing'"), "Game did not start")
+        current_turn = execute("return state.turn")
+        for _ in range(4):
+            select_window(guest_window)
+            wait(lambda: execute("return state.phase === 'choosing' && state.turn === arguments[0]", current_turn),
+                 "A drawer was not selected")
+            if execute("return !!document.querySelector('#controls input[name=answer]')"):
+                break
+            select_window(second_host)
+            wait(lambda: execute("return document.querySelector('#handover').open"), "Shared host device did not show a handover")
+            execute("document.querySelector('#handover-skip').click()")
+            wait(lambda: execute("return !!Array.from(document.querySelectorAll('#controls button')).find(b => b.textContent === 'Next turn')"),
+                 "Skipped turn did not end")
+            execute("Array.from(document.querySelectorAll('#controls button')).find(b => b.textContent === 'Next turn').click()")
+            wait(lambda: execute("return state.phase === 'choosing' && state.turn > arguments[0]", current_turn),
+                 "Next turn did not begin")
+            current_turn = execute("return state.turn")
+        select_window(guest_window)
+        wait(lambda: execute("return !!document.querySelector('#controls input[name=answer]')"), "Guest drawer could not choose a word")
         execute("""
             const input = document.querySelector('#controls input[name=answer]');
             input.value = 'Second';
@@ -517,7 +549,7 @@ with tempfile.TemporaryDirectory(prefix="pictionary-browser-") as profile:
             window.confirm = () => true;
             document.querySelector('#player-management').open = true;
             Array.from(document.querySelectorAll('#player-list form'))
-                .find(form => form.querySelector('input').value === 'Artist')
+                .find(form => form.querySelector('input')?.value === 'Artist')
                 .querySelector('.kick-button').click();
         """)
         select_window(guest_window)
@@ -540,12 +572,16 @@ with tempfile.TemporaryDirectory(prefix="pictionary-browser-") as profile:
                 await call('add', {...base, name: 'Guest'}, host.token);
                 const state = await call('state', base);
                 await call('start', base, host.token);
+                const first = await call('state', base, host.token);
+                if (first.needsReady) await call('ready', base, host.token);
                 await call('choose', {...base, answer: 'First'}, host.token);
-                await call('correct', {...base, playerId: state.players[1].id}, host.token);
+                await call('correct', {...base, playerId: state.players.find(p => p.id !== first.drawerId).id}, host.token);
                 await call('next', base, host.token);
                 base.turn++;
+                const second = await call('state', base, host.token);
+                if (second.needsReady) await call('ready', base, host.token);
                 await call('choose', {...base, answer: 'Second'}, host.token);
-                await call('correct', {...base, playerId: state.players[0].id}, host.token);
+                await call('correct', {...base, playerId: state.players.find(p => p.id !== second.drawerId).id}, host.token);
                 await call('next', base, host.token);
                 return host.code;
             })();
@@ -558,6 +594,138 @@ with tempfile.TemporaryDirectory(prefix="pictionary-browser-") as profile:
         assert execute("return document.querySelector('#winner-banner').textContent") == "Winners: Host, Guest"
         assert execute("return document.querySelectorAll('#scores .score-winner').length") == 2
         assert execute("return !document.querySelector('#fireworks').hidden")
+
+        guess_players = execute("""
+            async function call(action, data, token = '') {
+                const response = await fetch('api.php', {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json', 'X-Game-Token': token},
+                    body: JSON.stringify({action, ...data})
+                });
+                if (!response.ok) throw new Error(await response.text());
+                return response.json();
+            }
+            return (async () => {
+                const host = await call('create', {name: 'Host', mode: 'timed', seconds: 60, turns: 1});
+                const guest = await call('join', {code: host.code, name: 'Guest'});
+                await call('add', {code: host.code, name: 'Buddy'}, guest.token);
+                return {host, guest: {code: host.code, token: guest.token}};
+            })();
+        """)
+        execute("localStorage.setItem('draw-together', JSON.stringify(arguments[0]))", guess_players["host"])
+        guess_host = request("POST", prefix + "/window/new", {"type": "tab"})["handle"]
+        select_window(guess_host)
+        navigate(url)
+        wait(lambda: execute("return !document.querySelector('#game').hidden"), "Guessing host did not join")
+        execute("localStorage.setItem('draw-together', JSON.stringify(arguments[0]))", guess_players["guest"])
+        guess_guest = request("POST", prefix + "/window/new", {"type": "tab"})["handle"]
+        select_window(guess_guest)
+        navigate(url)
+        wait(lambda: execute("return !document.querySelector('#game').hidden"), "Shared guessing device did not join")
+        select_window(guess_host)
+        execute("Array.from(document.querySelectorAll('#controls button')).find(b => b.textContent === 'Start game').click()")
+        wait(lambda: execute("return state.phase === 'choosing'"), "Timed game did not start")
+        for _ in range(3):
+            if execute("return state.isDrawer"):
+                break
+            current_turn = execute("return state.turn")
+            execute("Array.from(document.querySelectorAll('#controls button')).find(b => b.textContent === 'Skip this turn').click()")
+            wait(lambda: execute("return state.phase === 'between'"), "Timed turn was not skipped")
+            execute("Array.from(document.querySelectorAll('#controls button')).find(b => b.textContent === 'Next turn').click()")
+            wait(lambda: execute("return state.phase === 'choosing' && state.turn > arguments[0]", current_turn),
+                 "Timed game did not advance")
+        assert execute("return state.isDrawer"), "Host never received the drawing turn"
+        execute("""
+            const input = document.querySelector('#controls input[name=answer]');
+            input.value = 'Star';
+            input.form.requestSubmit();
+        """)
+        select_window(guess_guest)
+        wait(lambda: execute("return !!document.querySelector('#controls input[name=guess]')"), "Shared device did not get a guess form")
+        execute("""
+            const select = document.querySelector('#controls select');
+            select.value = Array.from(select.options).find(option => option.textContent === 'Buddy').value;
+            const input = document.querySelector('#controls input[name=guess]');
+            input.value = 'Star';
+            input.form.requestSubmit();
+        """)
+        wait(lambda: execute("return document.querySelector('#controls').textContent.includes('Buddy got it!')"),
+             "The selected shared-device player did not win the point")
+
+        pending_move = execute("""
+            async function call(action, data, token = '') {
+                const response = await fetch('api.php', {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json', 'X-Game-Token': token},
+                    body: JSON.stringify({action, ...data})
+                });
+                if (!response.ok) throw new Error(await response.text());
+                return response.json();
+            }
+            return (async () => {
+                const host = await call('create', {name: 'Host', mode: 'manual', seconds: 60, turns: 1});
+                const guest = await call('join', {code: host.code, name: 'Guest'});
+                await call('add', {code: host.code, name: 'Host friend'}, host.token);
+                await call('add', {code: host.code, name: 'Guest friend'}, guest.token);
+                const lobby = await call('state', {code: host.code});
+                await call('start', {code: host.code, turn: 0}, host.token);
+                const turn = await call('state', {code: host.code});
+                const hostIds = lobby.players.filter(p => p.name === 'Host' || p.name === 'Host friend').map(p => p.id);
+                const hostDraws = hostIds.includes(turn.drawerId);
+                return {code: host.code, turn: turn.turn, playerId: turn.drawerId,
+                    source: hostDraws ? host.token : guest.token, target: hostDraws ? guest.token : host.token};
+            })();
+        """)
+        execute("localStorage.setItem('draw-together', JSON.stringify({code: arguments[0].code, token: arguments[0].source}))", pending_move)
+        pending_window = request("POST", prefix + "/window/new", {"type": "tab"})["handle"]
+        select_window(pending_window)
+        navigate(url)
+        wait(lambda: execute("return document.querySelector('#handover').open"), "Pending drawer did not see a handover")
+        execute("""
+            return fetch('api.php', {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json', 'X-Game-Token': arguments[0].target},
+                body: JSON.stringify({action: 'transfer_request', code: arguments[0].code, playerId: arguments[0].playerId})
+            }).then(response => { if (!response.ok) throw new Error('Transfer request failed'); });
+        """, pending_move)
+        wait(lambda: execute("return !!Array.from(document.querySelectorAll('#handover-transfers button')).find(b => b.textContent === 'Approve move')"),
+             "Transfer could not be approved while the ready dialog was open")
+        assert not execute("return !!document.querySelector('#controls input[name=answer]')")
+        request_id = execute("return state.incomingTransfers[0].id")
+        execute("""
+            const approve = Array.from(document.querySelectorAll('#handover-transfers button'))
+                .find(button => button.textContent === 'Approve move');
+            return fetch('api.php', {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json', 'X-Game-Token': arguments[0].target},
+                body: JSON.stringify({action: 'transfer_cancel', code: arguments[0].code, requestId: arguments[1]})
+            }).then(response => {
+                if (!response.ok) throw new Error('Transfer cancellation failed');
+                approve.click();
+            });
+        """, pending_move, request_id)
+        wait(lambda: execute("return document.querySelector('#handover-error').textContent.includes('not found')"),
+             "Transfer errors were not visible inside the handover")
+        execute("""
+            return fetch('api.php', {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json', 'X-Game-Token': arguments[0].target},
+                body: JSON.stringify({action: 'transfer_request', code: arguments[0].code, playerId: arguments[0].playerId})
+            }).then(response => { if (!response.ok) throw new Error('Transfer request failed'); });
+        """, pending_move)
+        wait(lambda: execute("return state.incomingTransfers.length === 1 && state.incomingTransfers[0].id !== arguments[0]", request_id),
+             "New transfer request did not appear")
+        execute("Array.from(document.querySelectorAll('#handover-transfers button')).find(b => b.textContent === 'Approve move').click()")
+        wait(lambda: execute("return !document.querySelector('#handover').open"),
+             "The old device retained the pending handover after transfer")
+        target_state = execute("""
+            return fetch('api.php', {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json', 'X-Game-Token': arguments[0].target},
+                body: JSON.stringify({action: 'state', code: arguments[0].code})
+            }).then(response => response.json());
+        """, pending_move)
+        assert target_state["needsReady"] and "suggestions" not in target_state
         print("Browser host and TV display test passed.")
     finally:
         if session:

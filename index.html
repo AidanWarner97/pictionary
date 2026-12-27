@@ -34,8 +34,19 @@
       </div>
     </section>
     <section id="game" hidden>
+      <dialog id="handover" aria-labelledby="handover-title" aria-describedby="handover-description">
+        <h2 id="handover-title"></h2>
+        <p id="handover-description">Pass this device to the next drawer. The word stays hidden until they are ready.</p>
+        <div id="handover-error" role="status" aria-live="polite"></div>
+        <div class="handover-actions">
+          <button type="button" id="ready">I'm ready</button>
+          <button type="button" id="handover-skip" class="secondary" hidden>Skip this turn</button>
+        </div>
+        <div id="handover-transfers"></div>
+      </dialog>
       <div id="fireworks" class="fireworks" aria-hidden="true" hidden><span></span><span></span><span></span></div>
       <div class="game-heading"><div><span class="eyebrow" id="phase-label"></span><h1 id="game-title"></h1></div><div id="timer" class="timer"></div></div>
+      <div id="transfer-status" hidden></div>
       <div class="layout">
         <div>
           <section id="controls" class="card"></section>

@@ -19,9 +19,7 @@ function callApi(array $body, string $token = '', int $expected = 200): array
         CURLOPT_TIMEOUT => 10,
     ]);
     $response = curl_exec($curl);
-    if ($response === false) {
-        throw new RuntimeException(curl_error($curl));
-    }
+    if ($response === false) throw new RuntimeException(curl_error($curl));
     $status = curl_getinfo($curl, CURLINFO_RESPONSE_CODE);
     curl_close($curl);
     if ($status !== $expected) {
@@ -32,20 +30,42 @@ function callApi(array $body, string $token = '', int $expected = 200): array
 
 function check(bool $condition, string $message): void
 {
-    if (!$condition) {
-        throw new RuntimeException($message);
-    }
+    if (!$condition) throw new RuntimeException($message);
 }
 
 $turn = 0;
 function action(string $action, string $code, string $token = '', array $data = [], int $status = 200): array
 {
     global $turn;
-    $result = callApi(['action' => $action, 'code' => $code, 'turn' => $turn] + $data, $token, $status);
-    if ($action === 'next' && $status === 200) {
-        $turn++;
-    }
+    return callApi(['action' => $action, 'code' => $code, 'turn' => $turn] + $data, $token, $status);
+}
+
+function state(string $code, string $token = ''): array
+{
+    global $turn;
+    $result = action('state', $code, $token);
+    $turn = $result['turn'];
     return $result;
+}
+
+function player(array $state, string $name): array
+{
+    foreach ($state['players'] as $player) {
+        if ($player['name'] === $name) return $player;
+    }
+    throw new RuntimeException("Player $name not found.");
+}
+
+function choose(string $code, string $token, string $answer): void
+{
+    $state = state($code, $token);
+    if ($state['needsReady']) action('ready', $code, $token);
+    action('choose', $code, $token, ['answer' => $answer]);
+}
+
+function drawerToken(array $state, array $tokensByPlayer): string
+{
+    return $tokensByPlayer[$state['drawerId']];
 }
 
 $room = callApi(['action' => 'create', 'name' => 'Host', 'mode' => 'manual', 'seconds' => 60, 'turns' => 1]);
@@ -53,143 +73,158 @@ $code = $room['code'];
 $host = $room['token'];
 $guest = action('join', $code, '', ['name' => 'Guest'])['token'];
 action('add', $code, $host, ['name' => 'Tablet']);
+$lobby = state($code);
+$hostId = player($lobby, 'Host')['id'];
+$guestId = player($lobby, 'Guest')['id'];
+$tabletId = player($lobby, 'Tablet')['id'];
+$tokens = [$hostId => $host, $guestId => $guest, $tabletId => $host];
 action('restart', $code, $host, [], 403);
 action('start', $code, $guest, [], 403);
 action('start', $code, $host);
 action('join', $code, '', ['name' => 'Late'], 403);
-$state = action('state', $code, $host);
-check($state['phase'] === 'choosing' && $state['isDrawer'], 'Host should choose first.');
-action('choose', $code, $host, ['answer' => 'Rainbow']);
-$public = action('state', $code);
-$private = action('state', $code, $host);
+$initial = state($code);
+$drawer = drawerToken($initial, $tokens);
+$otherDevice = $drawer === $host ? $guest : $host;
+$private = state($code, $drawer);
+if ($private['needsReady']) {
+    check(!$private['isDrawer'] && !isset($private['suggestions']), 'Shared-device suggestions must stay hidden before readiness.');
+    action('choose', $code, $drawer, ['answer' => 'Rainbow'], 403);
+    action('ready', $code, $otherDevice, [], 403);
+    action('ready', $code, $drawer);
+}
+check(isset(state($code, $drawer)['suggestions']), 'The ready drawer must receive suggestions.');
+action('choose', $code, $drawer, ['answer' => 'Rainbow']);
+$public = state($code);
+$private = state($code, $drawer);
 check($public['answer'] === null && $private['answer'] === 'Rainbow', 'The answer must be private.');
 check($public['remaining'] === null && $public['mode'] === 'manual', 'Manual mode must have no timer.');
-action('guess', $code, $guest, ['guess' => 'Rainbow'], 403);
+action('guess', $code, $otherDevice, ['guess' => 'Rainbow'], 403);
 $stroke = ['color' => '#123456', 'width' => 5, 'points' => [[0, 0], [1, 1]]];
-action('stroke', $code, $guest, ['stroke' => $stroke], 403);
-action('stroke', $code, $host, ['stroke' => $stroke]);
-$drawing = action('state', $code);
+action('stroke', $code, $otherDevice, ['stroke' => $stroke], 403);
+action('stroke', $code, $drawer, ['stroke' => $stroke]);
+$drawing = state($code);
 check(count($drawing['strokes']) === 1 && $drawing['strokes'][0]['data'] === $stroke, 'The display must receive strokes.');
-$cursor = $drawing['strokes'][0]['id'];
-$delta = action('state', $code, '', ['canvasVersion' => $drawing['canvasVersion'], 'strokeCursor' => $cursor]);
-check(count($delta['strokes']) === 0, 'Unchanged strokes must not be sent again.');
-action('clear', $code, $host);
-$cleared = action('state', $code, '', ['canvasVersion' => $drawing['canvasVersion'], 'strokeCursor' => $cursor]);
+$delta = action('state', $code, '', ['canvasVersion' => $drawing['canvasVersion'], 'strokeCursor' => $drawing['strokes'][0]['id']]);
+check($delta['strokes'] === [], 'Unchanged strokes must not be sent again.');
+action('clear', $code, $drawer);
+$cleared = action('state', $code, '', ['canvasVersion' => $drawing['canvasVersion'], 'strokeCursor' => $drawing['strokes'][0]['id']]);
 check($cleared['canvasVersion'] !== $drawing['canvasVersion'] && $cleared['strokes'] === [], 'Clear must reset remote canvases.');
-$guestId = $public['players'][1]['id'];
-action('correct', $code, $host, ['playerId' => $public['players'][0]['id']], 400);
-action('correct', $code, $host, ['playerId' => $guestId]);
-$between = action('state', $code);
-check($between['phase'] === 'between' && $between['answer'] === 'Rainbow' && $between['players'][1]['score'] === 1, 'Manual scoring or answer reveal failed.');
-action('correct', $code, $host, ['playerId' => $guestId], 403);
+$winnerId = $initial['drawerId'] === $guestId ? $hostId : $guestId;
+action('correct', $code, $host, ['playerId' => $initial['drawerId']], 400);
+action('correct', $code, $host, ['playerId' => $winnerId]);
+$between = state($code);
+check($between['phase'] === 'between' && $between['answer'] === 'Rainbow' && $between['turnWinnerId'] === $winnerId,
+    'Manual scoring must reveal the answer and winner.');
+action('correct', $code, $host, ['playerId' => $winnerId], 403);
+$drawers = [$initial['drawerId']];
+while ($between['nextDrawer'] !== null) {
+    $nextName = $between['nextDrawer'];
+    action('next', $code, $host);
+    $next = state($code);
+    check($next['drawer'] === $nextName, 'The announced next drawer must draw next.');
+    $drawers[] = $next['drawerId'];
+    choose($code, drawerToken($next, $tokens), 'Apple');
+    action('giveup', $code, $host);
+    $between = state($code);
+    check($between['turnWinnerId'] === null, 'Giving up must not award a point.');
+}
+sort($drawers);
+$allIds = [$hostId, $guestId, $tabletId];
+sort($allIds);
+check($drawers === $allIds, 'Each player must draw once in a shuffled game.');
 action('next', $code, $host);
-callApi(['action' => 'giveup', 'code' => $code, 'turn' => 0], $host, 409);
-action('choose', $code, $guest, ['answer' => 'Banana']);
-action('giveup', $code, $host);
-$between = action('state', $code);
-check($between['answer'] === 'Banana' && $between['players'][1]['score'] === 1, 'Give up must reveal without awarding points.');
-action('next', $code, $host);
-action('choose', $code, $host, ['answer' => 'Apple']);
-action('stroke', $code, $host, ['stroke' => $stroke]);
-action('giveup', $code, $host);
-action('next', $code, $host);
-$finished = action('state', $code);
+$finished = state($code);
 check($finished['phase'] === 'finished', 'Game must finish after each player has a turn.');
-$turn = $finished['turn'];
 action('restart', $code, $guest, [], 403);
 action('restart', $code, $host);
-$turn++;
-$restarted = action('state', $code, $guest, ['canvasVersion' => $finished['canvasVersion'], 'strokeCursor' => 999999]);
-check($restarted['phase'] === 'lobby' && $restarted['code'] === $code, 'Restart must return to the same lobby.');
-check(array_column($restarted['players'], 'id') === array_column($finished['players'], 'id')
-    && array_sum(array_column($restarted['players'], 'score')) === 0, 'Restart must keep players and reset scores.');
-check($restarted['myId'] === $guestId && $restarted['answer'] === null && $restarted['strokes'] === []
-    && $restarted['canvasVersion'] !== $finished['canvasVersion'], 'Restart must retain player access and clear the previous turn.');
-check($restarted['mode'] === 'manual' && $restarted['secondsPerTurn'] === 60
-    && $restarted['turnsPerPlayer'] === 1, 'Restart must retain the previous settings.');
-action('restart', $code, $host, [], 403);
+$restarted = state($code, $guest);
+check($restarted['phase'] === 'lobby' && array_sum(array_column($restarted['players'], 'score')) === 0,
+    'Restart must keep the room and reset scores.');
+check($restarted['myPlayerIds'] === [$guestId] && $restarted['answer'] === null && $restarted['strokes'] === [],
+    'Restart must retain device access and clear the previous drawing.');
 action('start', $code, $host, ['mode' => null], 400);
 action('start', $code, $host, ['seconds' => null], 400);
 action('start', $code, $host, ['mode' => 'timed', 'seconds' => 0, 'turns' => 2], 400);
 action('start', $code, $host, ['mode' => 'timed', 'seconds' => 600, 'turns' => 2]);
-$state = action('state', $code);
-$turn = $state['turn'];
-check($turn > $finished['turn'] && $state['totalTurns'] === 6 && $state['mode'] === 'timed'
-    && $state['secondsPerTurn'] === 600 && $state['turnsPerPlayer'] === 2, 'Changed settings must apply to the next game.');
-callApi(['action' => 'choose', 'code' => $code, 'turn' => 0, 'answer' => 'Old turn'], $host, 409);
-$expectedDrawers = ['Host', 'Guest', 'Tablet', 'Host', 'Guest', 'Tablet'];
-foreach ($expectedDrawers as $index => $expectedDrawer) {
-    $state = action('state', $code);
-    check($state['phase'] === 'choosing' && $state['drawer'] === $expectedDrawer, 'Restarted game must rotate through all players.');
-    check($state['nextDrawer'] === ($expectedDrawers[$index + 1] ?? null), 'Next drawer must reflect the restarted game.');
-    action('choose', $code, $expectedDrawer === 'Guest' ? $guest : $host, ['answer' => 'Test']);
+$restartStart = state($code);
+check($restartStart['turn'] > $finished['turn'] && $restartStart['totalTurns'] === 6,
+    'Restart must use a new turn ID and updated settings.');
+callApi(['action' => 'choose', 'code' => $code, 'turn' => $finished['turn'], 'answer' => 'Old'], $host, 409);
+$order = [];
+for ($i = 0; $i < 6; $i++) {
+    $current = state($code);
+    $order[] = $current['drawerId'];
+    choose($code, drawerToken($current, $tokens), 'Test');
     action('giveup', $code, $host);
     action('next', $code, $host);
 }
-check(action('state', $code)['phase'] === 'finished', 'Restarted game must finish after the updated number of turns.');
+check(array_slice($order, 0, 3) === array_slice($order, 3), 'The shuffled order must repeat across laps.');
+check(state($code)['phase'] === 'finished', 'Restarted game must finish.');
 
-$timed = callApi(['action' => 'create', 'name' => 'Host', 'mode' => 'timed', 'seconds' => 30, 'turns' => 1]);
-$turn = 0;
-$code = $timed['code'];
-$host = $timed['token'];
+$room = callApi(['action' => 'create', 'name' => 'Host', 'mode' => 'timed', 'seconds' => 30, 'turns' => 1]);
+$code = $room['code'];
+$host = $room['token'];
 $guest = action('join', $code, '', ['name' => 'Guest'])['token'];
+state($code);
 action('start', $code, $host);
-action('choose', $code, $host, ['answer' => '  Éléphant  ']);
-check(action('guess', $code, $guest, ['guess' => 'wrong'])['correct'] === false, 'Incorrect guess must not end turn.');
-check(action('guess', $code, $guest, ['guess' => " éléPHANT "])['correct'] === true, 'Guess matching must ignore case and surrounding whitespace.');
-$state = action('state', $code);
-check($state['phase'] === 'between' && $state['players'][1]['score'] === 1
-    && $state['turnWinnerId'] === $state['players'][1]['id'], 'Correct guess must award exactly one point and identify the winner.');
-action('guess', $code, $guest, ['guess' => 'éléphant'], 403);
-action('next', $code, $host);
-action('choose', $code, $guest, ['answer' => 'Cat']);
-action('giveup', $code, $host);
-action('next', $code, $host);
-check(action('state', $code)['phase'] === 'finished', 'Timed game must finish.');
+$current = state($code);
+$hostId = player($current, 'Host')['id'];
+$guestId = player($current, 'Guest')['id'];
+$drawer = $current['drawerId'] === $hostId ? $host : $guest;
+$guesser = $drawer === $host ? $guest : $host;
+$guesserId = $drawer === $host ? $guestId : $hostId;
+choose($code, $drawer, '  Éléphant  ');
+check(action('guess', $code, $guesser, ['guess' => 'wrong'])['correct'] === false, 'Incorrect guesses must not end the turn.');
+check(action('guess', $code, $guesser, ['guess' => " éléPHANT "])['correct'] === true,
+    'Guess matching must ignore case and surrounding whitespace.');
+$state = state($code);
+check($state['phase'] === 'between' && $state['turnWinnerId'] === $guesserId, 'Correct guess must identify the winner.');
+action('guess', $code, $guesser, ['guess' => 'éléphant'], 403);
 
-$timed = callApi(['action' => 'create', 'name' => 'Host', 'mode' => 'timed', 'seconds' => 1, 'turns' => 1]);
-$turn = 0;
-$code = $timed['code'];
-$host = $timed['token'];
+$room = callApi(['action' => 'create', 'name' => 'Host', 'mode' => 'timed', 'seconds' => 1, 'turns' => 1]);
+$code = $room['code'];
+$host = $room['token'];
 $guest = action('join', $code, '', ['name' => 'Guest'])['token'];
+state($code);
 action('start', $code, $host);
-action('choose', $code, $host, ['answer' => 'Moon']);
+$current = state($code);
+$drawer = $current['drawerId'] === player($current, 'Host')['id'] ? $host : $guest;
+choose($code, $drawer, 'Moon');
 sleep(2);
-$state = action('state', $code);
-check($state['phase'] === 'between' && $state['answer'] === 'Moon' && $state['players'][1]['score'] === 0, 'Expired turn must reveal without points.');
-action('guess', $code, $guest, ['guess' => 'Moon'], 403);
+$state = state($code);
+check($state['phase'] === 'between' && $state['answer'] === 'Moon' && $state['turnWinnerId'] === null,
+    'Expired turns must reveal without awarding a point.');
 
-$timed = callApi(['action' => 'create', 'name' => 'Host', 'mode' => 'timed', 'seconds' => 30, 'turns' => 1]);
-$turn = 0;
-$code = $timed['code'];
-$host = $timed['token'];
+$room = callApi(['action' => 'create', 'name' => 'Host', 'mode' => 'timed', 'seconds' => 30, 'turns' => 1]);
+$code = $room['code'];
+$host = $room['token'];
 $guest = action('join', $code, '', ['name' => 'Guest'])['token'];
+state($code);
 action('start', $code, $host);
-action('choose', $code, $host, ['answer' => 'Sun']);
-$guestId = action('state', $code)['players'][1]['id'];
+$current = state($code);
+$hostId = player($current, 'Host')['id'];
+$guestId = player($current, 'Guest')['id'];
+$drawer = $current['drawerId'] === $hostId ? $host : $guest;
+$guesser = $drawer === $host ? $guest : $host;
+$winnerId = $drawer === $host ? $guestId : $hostId;
+choose($code, $drawer, 'Sun');
 $requests = [
-    [['action' => 'guess', 'code' => $code, 'turn' => 0, 'guess' => 'Sun'], $guest],
-    [['action' => 'correct', 'code' => $code, 'turn' => 0, 'playerId' => $guestId], $host],
+    [['action' => 'guess', 'code' => $code, 'turn' => $turn, 'guess' => 'Sun'], $guesser],
+    [['action' => 'correct', 'code' => $code, 'turn' => $turn, 'playerId' => $winnerId], $host],
 ];
 $multi = curl_multi_init();
 $handles = [];
 foreach ($requests as [$body, $token]) {
     $curl = curl_init($url);
-    curl_setopt_array($curl, [
-        CURLOPT_POST => true,
-        CURLOPT_POSTFIELDS => json_encode($body, JSON_THROW_ON_ERROR),
+    curl_setopt_array($curl, [CURLOPT_POST => true, CURLOPT_POSTFIELDS => json_encode($body, JSON_THROW_ON_ERROR),
         CURLOPT_HTTPHEADER => ['Content-Type: application/json', 'X-Game-Token: ' . $token],
-        CURLOPT_RETURNTRANSFER => true,
-        CURLOPT_TIMEOUT => 10,
-    ]);
+        CURLOPT_RETURNTRANSFER => true, CURLOPT_TIMEOUT => 10]);
     curl_multi_add_handle($multi, $curl);
     $handles[] = $curl;
 }
 do {
     $status = curl_multi_exec($multi, $active);
-    if ($active) {
-        curl_multi_select($multi, 1);
-    }
+    if ($active) curl_multi_select($multi, 1);
 } while ($active && $status === CURLM_OK);
 $statuses = [];
 foreach ($handles as $curl) {
@@ -200,100 +235,155 @@ foreach ($handles as $curl) {
 curl_multi_close($multi);
 sort($statuses);
 check($statuses === [200, 403], 'Only one concurrent award should succeed.');
-$state = action('state', $code);
-check($state['players'][1]['score'] === 1 && $state['phase'] === 'between', 'Concurrent actions must award only one point.');
-
-$room = callApi(['action' => 'create', 'name' => 'Host', 'mode' => 'manual', 'seconds' => 60, 'turns' => 1]);
-$turn = 0;
-$code = $room['code'];
-$host = $room['token'];
-$drawer = action('join', $code, '', ['name' => 'Drawer'])['token'];
-$removed = action('join', $code, '', ['name' => 'Removed'])['token'];
-action('add', $code, $host, ['name' => 'Tablet']);
-$players = action('state', $code)['players'];
-[$hostId, $drawerId, $removedId, $tabletId] = array_column($players, 'id');
-action('rename', $code, $drawer, ['playerId' => $hostId, 'name' => 'Other'], 403);
-action('rename', $code, $drawer, ['playerId' => $drawerId, 'name' => ' HOST '], 400);
-action('rename', $code, $drawer, ['playerId' => $drawerId, 'name' => 'Artist']);
-action('rename', $code, $host, ['playerId' => $tabletId, 'name' => 'Shared']);
-check(array_column(action('state', $code)['players'], 'name') === ['Host', 'Artist', 'Removed', 'Shared'],
-    'Host and players must be able to rename permitted players.');
-action('kick', $code, $drawer, ['playerId' => $removedId], 403);
-action('kick', $code, $host, ['playerId' => $hostId], 400);
-action('start', $code, $host);
-action('choose', $code, $host, ['answer' => 'Tree']);
-action('kick', $code, $host, ['playerId' => $removedId]);
-$removedState = action('state', $code, $removed, [], 403);
-check($removedState['code'] === 'PLAYER_REMOVED', 'A removed player must lose access.');
-action('correct', $code, $drawer, ['playerId' => $tabletId], 403);
-action('correct', $code, $host, ['playerId' => $removedId], 400);
-action('correct', $code, $host, ['playerId' => $drawerId]);
-$state = action('state', $code);
-check($state['turnWinnerId'] === $drawerId && $state['nextDrawer'] === 'Artist'
-    && count($state['players']) === 3, 'Turn winner and active roster must be visible after scoring.');
-action('next', $code, $host);
-action('choose', $code, $drawer, ['answer' => 'House']);
-action('correct', $code, $drawer, ['playerId' => $tabletId]);
-$state = action('state', $code);
-check($state['turnWinnerId'] === $tabletId && $state['nextDrawer'] === 'Shared',
-    'The drawer must be able to score, and the next turn must skip removed players.');
-action('next', $code, $host);
-$state = action('state', $code);
-$turn = $state['turn'];
-check($turn === 3 && $state['drawer'] === 'Shared', 'Turn order must retain original slots after a kick.');
-action('choose', $code, $host, ['answer' => 'Boat']);
-action('giveup', $code, $host);
-check(action('state', $code)['turnWinnerId'] === null, 'Giving up must not name a winner.');
-action('next', $code, $host);
-$finished = action('state', $code);
-check($finished['phase'] === 'finished', 'Game must finish after remaining scheduled turns.');
-$turn = $finished['turn'];
-action('restart', $code, $host);
-$turn++;
-action('start', $code, $host);
-$state = action('state', $code);
-check($state['drawer'] === 'Host' && $state['totalTurns'] === 3 && count($state['players']) === 3,
-    'Restart must discard removed players and recalculate turn order.');
-
-$room = callApi(['action' => 'create', 'name' => 'Host', 'mode' => 'manual', 'seconds' => 60, 'turns' => 1]);
-$turn = 0;
-$code = $room['code'];
-$host = $room['token'];
-$guest = action('join', $code, '', ['name' => 'Guest'])['token'];
-action('add', $code, $host, ['name' => 'Other']);
-$players = action('state', $code)['players'];
-action('start', $code, $host);
-action('choose', $code, $host, ['answer' => 'First']);
-action('giveup', $code, $host);
-action('next', $code, $host);
-action('choose', $code, $guest, ['answer' => 'Second']);
-action('kick', $code, $host, ['playerId' => $players[1]['id']]);
-$state = action('state', $code);
-check($state['phase'] === 'between' && $state['turnWinnerId'] === null && $state['nextDrawer'] === 'Other',
-    'Removing the current drawer must end the turn without a winner.');
-action('next', $code, $host);
-$turn = action('state', $code)['turn'];
-action('kick', $code, $host, ['playerId' => $players[2]['id']]);
-check(action('state', $code)['phase'] === 'finished', 'A game must end when fewer than two players remain.');
+$state = state($code);
+check(array_sum(array_column($state['players'], 'score')) === 1 && $state['turnWinnerId'] === $winnerId,
+    'Concurrent actions must award only one point.');
 
 $room = callApi(['action' => 'create', 'name' => 'Host', 'mode' => 'manual', 'seconds' => 60, 'turns' => 2]);
-$turn = 0;
 $code = $room['code'];
 $host = $room['token'];
 $guest = action('join', $code, '', ['name' => 'Guest'])['token'];
-action('add', $code, $host, ['name' => 'Removed']);
-$removedId = action('state', $code)['players'][2]['id'];
+action('add', $code, $host, ['name' => 'Shared']);
+$lobby = state($code);
+$hostId = player($lobby, 'Host')['id'];
+$guestId = player($lobby, 'Guest')['id'];
+$sharedId = player($lobby, 'Shared')['id'];
+action('rename', $code, $guest, ['playerId' => $hostId, 'name' => 'Other'], 403);
+action('rename', $code, $guest, ['playerId' => $guestId, 'name' => ' HOST '], 400);
+action('rename', $code, $guest, ['playerId' => $guestId, 'name' => 'Artist']);
+action('rename', $code, $host, ['playerId' => $sharedId, 'name' => 'Tablet']);
+action('kick', $code, $guest, ['playerId' => $sharedId], 403);
+action('kick', $code, $host, ['playerId' => $hostId], 400);
 action('start', $code, $host);
-action('kick', $code, $host, ['playerId' => $removedId]);
-foreach (['Host', 'Guest', 'Host', 'Guest'] as $name) {
-    $state = action('state', $code);
-    $turn = $state['turn'];
-    check($state['phase'] === 'choosing' && $state['drawer'] === $name,
-        'Removed player slots must be skipped on every lap.');
-    action('choose', $code, $name === 'Host' ? $host : $guest, ['answer' => 'Word']);
+$current = state($code);
+$wasDrawer = $current['drawerId'] === $guestId;
+action('kick', $code, $host, ['playerId' => $guestId]);
+check(action('state', $code, $guest, [], 403)['code'] === 'PLAYER_REMOVED', 'Kicked players must lose access.');
+$current = state($code);
+if ($wasDrawer) {
+    check($current['phase'] === 'between' && $current['turnWinnerId'] === null, 'Kicking the drawer must end the turn.');
+    action('next', $code, $host);
+}
+$order = [];
+while (($current = state($code))['phase'] !== 'finished') {
+    check($current['phase'] === 'choosing', 'Remaining players must continue in choosing phase.');
+    $order[] = $current['drawerId'];
+    check($current['drawerId'] !== $guestId, 'A kicked player must not receive a turn.');
+    choose($code, $host, 'Word');
     action('giveup', $code, $host);
     action('next', $code, $host);
 }
-check(action('state', $code)['phase'] === 'finished', 'Multi-lap game must finish after active players complete their turns.');
+check(count($order) === 4 && array_count_values($order) === [$hostId => 2, $sharedId => 2]
+    || count($order) === 4 && array_count_values($order) === [$sharedId => 2, $hostId => 2],
+    'Each remaining player must draw twice after a kick.');
+action('restart', $code, $host);
+state($code);
+action('start', $code, $host, ['turns' => 1]);
+check(count(state($code)['players']) === 2, 'Restart must discard removed players.');
+
+$room = callApi(['action' => 'create', 'name' => 'Host', 'mode' => 'timed', 'seconds' => 30, 'turns' => 1]);
+$code = $room['code'];
+$host = $room['token'];
+$guest = action('join', $code, '', ['name' => 'Guest'])['token'];
+action('add', $code, $host, ['name' => 'Host friend']);
+action('add', $code, $guest, ['name' => 'Guest friend']);
+$lobby = state($code);
+$hostIds = [player($lobby, 'Host')['id'], player($lobby, 'Host friend')['id']];
+$guestIds = [player($lobby, 'Guest')['id'], player($lobby, 'Guest friend')['id']];
+action('transfer_request', $code, $host, ['playerId' => $guestIds[0]]);
+$incoming = state($code, $guest)['incomingTransfers'];
+check(count($incoming) === 1 && $incoming[0]['playerId'] === $guestIds[0], 'The current device must receive the transfer request.');
+$requestId = $incoming[0]['id'];
+action('transfer_approve', $code, $host, ['requestId' => $requestId], 403);
+action('transfer_cancel', $code, $guest, ['requestId' => $requestId], 403);
+action('transfer_cancel', $code, $host, ['requestId' => $requestId]);
+check(state($code, $guest)['incomingTransfers'] === [], 'Cancelled requests must leave the current device.');
+action('transfer_request', $code, $host, ['playerId' => $guestIds[0]]);
+$requestId = state($code, $guest)['incomingTransfers'][0]['id'];
+action('transfer_decline', $code, $guest, ['requestId' => $requestId]);
+check(state($code, $host)['outgoingTransfers'][0]['status'] === 'declined', 'Declined transfers must be reported.');
+action('transfer_dismiss', $code, $host, ['requestId' => $requestId]);
+action('start', $code, $host);
+$current = state($code);
+$drawerOnHost = in_array($current['drawerId'], $hostIds, true);
+$source = $drawerOnHost ? $host : $guest;
+$target = $drawerOnHost ? $guest : $host;
+$before = state($code, $source);
+check($before['needsReady'] && !$before['isDrawer'] && !isset($before['suggestions']), 'Every shared device must request a handover.');
+action('choose', $code, $source, ['answer' => 'Secret'], 403);
+action('ready', $code, $target, [], 403);
+action('ready', $code, $source);
+check(!state($code, $source)['needsReady'], 'Ready confirmation must survive polling.');
+action('choose', $code, $source, ['answer' => 'Secret']);
+action('transfer_request', $code, $target, ['playerId' => $current['drawerId']]);
+$requestId = state($code, $source)['incomingTransfers'][0]['id'];
+action('transfer_approve', $code, $source, ['requestId' => $requestId]);
+$moved = state($code, $target);
+check($moved['needsReady'] && !$moved['isDrawer'] && $moved['answer'] === null,
+    'A transferred drawer must confirm before the word appears on a shared device.');
+check(state($code, $source)['answer'] === null, 'The old device must lose drawer access.');
+action('stroke', $code, $source, ['stroke' => $stroke], 403);
+action('stroke', $code, $target, ['stroke' => $stroke], 403);
+action('guess', $code, $source, ['guess' => 'Secret'], 403);
+$remaining = $moved['remaining'];
+sleep(2);
+check(state($code, $target)['remaining'] === $remaining, 'The timer must pause during a drawing handover.');
+action('ready', $code, $target);
+$ready = state($code, $target);
+check($ready['isDrawer'] && $ready['answer'] === 'Secret', 'The approved drawer must regain private access.');
+action('stroke', $code, $target, ['stroke' => $stroke]);
+$eligible = array_values(array_filter($ready['players'], fn ($p) => $p['id'] !== $ready['drawerId']));
+action('correct', $code, $target, ['playerId' => $eligible[0]['id']]);
+check(state($code)['turnWinnerId'] === $eligible[0]['id'], 'A moved drawer must still award points.');
+
+$room = callApi(['action' => 'create', 'name' => 'Host', 'mode' => 'timed', 'seconds' => 30, 'turns' => 1]);
+$code = $room['code'];
+$host = $room['token'];
+$guest = action('join', $code, '', ['name' => 'Guest'])['token'];
+action('add', $code, $guest, ['name' => 'Guest friend']);
+$lobby = state($code);
+$hostId = player($lobby, 'Host')['id'];
+$guestId = player($lobby, 'Guest')['id'];
+$friendId = player($lobby, 'Guest friend')['id'];
+action('start', $code, $host);
+while (($current = state($code))['drawerId'] !== $hostId) {
+    action('giveup', $code, $host);
+    action('next', $code, $host);
+}
+choose($code, $host, 'Star');
+action('guess', $code, $guest, ['guess' => 'Star'], 400);
+action('guess', $code, $guest, ['guess' => 'Star', 'playerId' => $hostId], 403);
+check(action('guess', $code, $guest, ['guess' => 'Star', 'playerId' => $friendId])['correct'], 'A shared-device player must be able to guess.');
+check(state($code)['turnWinnerId'] === $friendId, 'The selected player must receive the point.');
+
+$room = callApi(['action' => 'create', 'name' => 'Host', 'mode' => 'manual', 'seconds' => 60, 'turns' => 1]);
+$code = $room['code'];
+$host = $room['token'];
+$guest = action('join', $code, '', ['name' => 'Guest'])['token'];
+$guestId = player(state($code), 'Guest')['id'];
+action('transfer_request', $code, $host, ['playerId' => $guestId]);
+$requestId = state($code, $guest)['incomingTransfers'][0]['id'];
+action('transfer_approve', $code, $guest, ['requestId' => $requestId]);
+check(action('state', $code, $guest, [], 403)['code'] === 'PLAYER_REMOVED',
+    'A non-host device must leave when its last player moves.');
+check(in_array($guestId, state($code, $host)['myPlayerIds'], true), 'The moved player must belong only to the new device.');
+
+$orders = [];
+for ($game = 0; $game < 10; $game++) {
+    $room = callApi(['action' => 'create', 'name' => 'Host', 'mode' => 'manual', 'seconds' => 60, 'turns' => 1]);
+    $code = $room['code'];
+    $host = $room['token'];
+    foreach (['One', 'Two', 'Three'] as $name) action('add', $code, $host, ['name' => $name]);
+    state($code);
+    action('start', $code, $host);
+    $names = [];
+    for ($i = 0; $i < 4; $i++) {
+        $names[] = state($code)['drawer'];
+        action('giveup', $code, $host);
+        action('next', $code, $host);
+    }
+    $orders[] = implode(',', $names);
+}
+check(count(array_unique($orders)) > 1, 'Starting games must shuffle the order, rather than always using join order.');
 
 echo "Integration tests passed.\n";

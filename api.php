@@ -100,8 +100,11 @@ try {
         $stmt = $db->prepare('INSERT INTO rooms (code, host_token, mode, seconds_per_turn, turns_per_player) VALUES (?, ?, ?, ?, ?)');
         $stmt->execute([$code, hash('sha256', $hostToken), $mode, $seconds, $turns]);
         $roomId = (int) $db->lastInsertId();
-        $stmt = $db->prepare('INSERT INTO players (room_id, name, token) VALUES (?, ?, ?)');
-        $stmt->execute([$roomId, $name, null]);
+        $stmt = $db->prepare('INSERT INTO devices (room_id, token) VALUES (?, ?)');
+        $stmt->execute([$roomId, hash('sha256', $hostToken)]);
+        $deviceId = (int) $db->lastInsertId();
+        $stmt = $db->prepare('INSERT INTO players (room_id, name, token, device_id) VALUES (?, ?, ?, ?)');
+        $stmt->execute([$roomId, $name, null, $deviceId]);
         $db->commit();
         echo json_encode(['code' => $code, 'token' => $hostToken], JSON_THROW_ON_ERROR);
         exit;
@@ -121,27 +124,40 @@ try {
     expireTurn($db, $room);
     $stmt = $db->prepare('SELECT * FROM players WHERE room_id = ? ORDER BY id');
     $stmt->execute([$room['id']]);
-    $players = $stmt->fetchAll(PDO::FETCH_ASSOC);
-    $activePlayers = array_values(array_filter($players, fn ($player) => (bool) $player['active']));
-    $host = $token !== '' && hash_equals($room['host_token'], hash('sha256', $token));
-    $me = null;
-    foreach ($activePlayers as $player) {
-        if ($token !== '' && $player['token'] !== null && hash_equals($player['token'], hash('sha256', $token))) {
-            $me = $player;
+    $playersById = $stmt->fetchAll(PDO::FETCH_ASSOC);
+    $hostPlayerId = isset($playersById[0]) ? (int) $playersById[0]['id'] : null;
+    $activePlayers = array_values(array_filter($playersById, fn ($player) => (bool) $player['active']));
+    $players = $playersById;
+    usort($players, function ($a, $b) {
+        if ($a['turn_order'] === null && $b['turn_order'] === null) {
+            return (int) $a['id'] <=> (int) $b['id'];
         }
+        if ($a['turn_order'] === null) return 1;
+        if ($b['turn_order'] === null) return -1;
+        return (int) $a['turn_order'] <=> (int) $b['turn_order'];
+    });
+    $host = $token !== '' && hash_equals($room['host_token'], hash('sha256', $token));
+    $deviceId = null;
+    if ($token !== '') {
+        $stmt = $db->prepare('SELECT id FROM devices WHERE room_id = ? AND token = ?');
+        $stmt->execute([$room['id'], hash('sha256', $token)]);
+        $device = $stmt->fetchColumn();
+        $deviceId = $device === false ? null : (int) $device;
     }
-    $drawer = isDrawer($room, $players, $token);
-    if ($action === 'state' && $token !== '' && !$host && !$me) {
-        fail(403, 'You have been removed from the room.', 'PLAYER_REMOVED');
+    $devicePlayers = $deviceId === null ? [] : playersOnDevice($players, $deviceId);
+    $drawerDevice = isDrawer($room, $players, $deviceId);
+    $drawer = $drawerDevice && !(bool) $room['handover_pending'];
+    if ($action === 'state' && $token !== '' && !$host && !$devicePlayers) {
+        fail(403, 'Your players were removed from the room or moved to another device.', 'PLAYER_REMOVED');
     }
 
-    if (in_array($action, ['start', 'restart', 'choose', 'guess', 'correct', 'giveup', 'next', 'stroke', 'clear'], true)
+    if (in_array($action, ['start', 'restart', 'ready', 'choose', 'guess', 'correct', 'giveup', 'next', 'stroke', 'clear'], true)
         && number($input['turn'] ?? null, 0, PHP_INT_MAX) !== (int) $room['turn_index']) {
         fail(409, 'The turn has changed. Please try again.');
     }
 
     if ($action === 'join' || $action === 'add') {
-        if ($room['phase'] !== 'lobby' || ($action === 'add' && !$host)) {
+        if ($room['phase'] !== 'lobby' || ($action === 'add' && (!$deviceId || (!$host && !$devicePlayers)))) {
             fail(403, 'Cannot add a player now.');
         }
         if (count($activePlayers) >= 30) {
@@ -154,8 +170,13 @@ try {
             }
         }
         $newToken = $action === 'join' ? secret() : null;
-        $stmt = $db->prepare('INSERT INTO players (room_id, name, token) VALUES (?, ?, ?)');
-        $stmt->execute([$room['id'], $name, $newToken === null ? null : hash('sha256', $newToken)]);
+        if ($newToken !== null) {
+            $stmt = $db->prepare('INSERT INTO devices (room_id, token) VALUES (?, ?)');
+            $stmt->execute([$room['id'], hash('sha256', $newToken)]);
+            $deviceId = (int) $db->lastInsertId();
+        }
+        $stmt = $db->prepare('INSERT INTO players (room_id, name, token, device_id) VALUES (?, ?, ?, ?)');
+        $stmt->execute([$room['id'], $name, $newToken === null ? null : hash('sha256', $newToken), $deviceId]);
         $db->commit();
         echo json_encode(['token' => $newToken], JSON_THROW_ON_ERROR);
         exit;
@@ -175,6 +196,24 @@ try {
         $totalTurns = count($players) * (int) $room['turns_per_player'];
         $nextIndex = nextActiveTurn($room, $players);
         $next = $nextIndex === null ? null : $players[$nextIndex % count($players)]['name'];
+        $incoming = [];
+        $outgoing = [];
+        if ($deviceId !== null && ($host || $devicePlayers)) {
+            $stmt = $db->prepare('SELECT t.id, t.player_id, t.target_device_id, t.status, p.name, p.device_id
+                FROM transfer_requests t JOIN players p ON p.id = t.player_id
+                WHERE t.room_id = ? AND (t.target_device_id = ? OR p.device_id = ?)');
+            $stmt->execute([$room['id'], $deviceId, $deviceId]);
+            foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $transfer) {
+                $entry = ['id' => (int) $transfer['id'], 'playerId' => (int) $transfer['player_id'],
+                    'name' => $transfer['name'], 'status' => $transfer['status']];
+                if ((int) $transfer['target_device_id'] === $deviceId) {
+                    $outgoing[] = $entry;
+                } elseif ((int) $transfer['device_id'] === $deviceId && $transfer['status'] === 'pending') {
+                    $entry['targetPlayers'] = array_column(playersOnDevice($players, (int) $transfer['target_device_id']), 'name');
+                    $incoming[] = $entry;
+                }
+            }
+        }
         $result = [
             'code' => $room['code'], 'phase' => $room['phase'], 'mode' => $room['mode'],
             'players' => $visiblePlayers, 'drawer' => $current['name'] ?? null,
@@ -183,9 +222,16 @@ try {
             'turn' => (int) $room['turn_index'], 'totalTurns' => $totalTurns,
             'turnWinnerId' => $room['turn_winner_id'] === null ? null : (int) $room['turn_winner_id'],
             'secondsPerTurn' => (int) $room['seconds_per_turn'], 'turnsPerPlayer' => (int) $room['turns_per_player'],
-            'remaining' => $room['deadline'] === null ? null : max(0, strtotime($room['deadline'] . ' UTC') - time()),
+            'remaining' => $room['handover_seconds'] !== null ? (int) $room['handover_seconds']
+                : ($room['deadline'] === null ? null : max(0, strtotime($room['deadline'] . ' UTC') - time())),
             'answer' => ($drawer || in_array($room['phase'], ['between', 'finished'], true)) ? $room['answer'] : null,
-            'isHost' => $host, 'isDrawer' => $drawer, 'myId' => isset($me['id']) ? (int) $me['id'] : null,
+            'isHost' => $host, 'isDrawer' => $drawer,
+            'needsReady' => $drawerDevice && (bool) $room['handover_pending'],
+            'handoverPending' => (bool) $room['handover_pending'],
+            'hostPlayerId' => $hostPlayerId,
+            'myId' => count($devicePlayers) === 1 ? (int) $devicePlayers[0]['id'] : null,
+            'myPlayerIds' => array_map(fn ($player) => (int) $player['id'], $devicePlayers),
+            'incomingTransfers' => $incoming, 'outgoingTransfers' => $outgoing,
             'strokes' => $strokes, 'canvasVersion' => $canvasVersion,
             'castAppId' => $host ? ($config['cast_app_id'] ?? '') : '',
         ];
@@ -199,10 +245,88 @@ try {
         exit;
     }
 
-    if ($action === 'rename' && ($host || $me)) {
+    if ($action === 'transfer_request' && $deviceId !== null && ($host || $devicePlayers)) {
         $playerId = number($input['playerId'] ?? null, 1, PHP_INT_MAX);
-        if (!$host && (int) $me['id'] !== $playerId) {
-            fail(403, 'You can only rename yourself.');
+        $targetPlayer = null;
+        foreach ($activePlayers as $player) {
+            if ((int) $player['id'] === $playerId) $targetPlayer = $player;
+        }
+        if (!$targetPlayer || (int) $targetPlayer['device_id'] === $deviceId) {
+            fail(400, 'Choose a player on another device.');
+        }
+        $stmt = $db->prepare('SELECT id, status FROM transfer_requests WHERE room_id = ? AND player_id = ?');
+        $stmt->execute([$room['id'], $playerId]);
+        $existing = $stmt->fetch(PDO::FETCH_ASSOC);
+        if ($existing && $existing['status'] === 'pending') {
+            fail(409, 'There is already a pending request for this player.');
+        }
+        if ($existing) {
+            $db->prepare('DELETE FROM transfer_requests WHERE id = ?')->execute([$existing['id']]);
+        }
+        $db->prepare('INSERT INTO transfer_requests (room_id, player_id, target_device_id) VALUES (?, ?, ?)')
+            ->execute([$room['id'], $playerId, $deviceId]);
+    } elseif (in_array($action, ['transfer_approve', 'transfer_decline', 'transfer_cancel', 'transfer_dismiss'], true)
+        && $deviceId !== null && ($host || $devicePlayers)) {
+        $requestId = number($input['requestId'] ?? null, 1, PHP_INT_MAX);
+        $stmt = $db->prepare('SELECT t.*, p.device_id AS source_device_id, p.active
+            FROM transfer_requests t JOIN players p ON p.id = t.player_id WHERE t.id = ? AND t.room_id = ?');
+        $stmt->execute([$requestId, $room['id']]);
+        $transfer = $stmt->fetch(PDO::FETCH_ASSOC);
+        if (!$transfer || !(bool) $transfer['active']) {
+            fail(404, 'Transfer request not found.');
+        }
+        $isSource = (int) $transfer['source_device_id'] === $deviceId;
+        $isTarget = (int) $transfer['target_device_id'] === $deviceId;
+        if ($action === 'transfer_cancel' && $isTarget && $transfer['status'] === 'pending'
+            || $action === 'transfer_dismiss' && $isTarget && $transfer['status'] !== 'pending') {
+            $db->prepare('DELETE FROM transfer_requests WHERE id = ?')->execute([$requestId]);
+        } elseif ($action === 'transfer_decline' && $isSource && $transfer['status'] === 'pending') {
+            $db->prepare("UPDATE transfer_requests SET status = 'declined' WHERE id = ?")->execute([$requestId]);
+        } elseif ($action === 'transfer_approve' && $isSource && $transfer['status'] === 'pending') {
+            $targetId = (int) $transfer['target_device_id'];
+            $stmt = $db->prepare('SELECT id FROM devices WHERE room_id = ? AND token = ?');
+            $stmt->execute([$room['id'], $room['host_token']]);
+            $hostDeviceId = (int) $stmt->fetchColumn();
+            if ($targetId !== $hostDeviceId && !playersOnDevice($players, $targetId)) {
+                fail(409, 'The requesting device no longer has any players.');
+            }
+            $current = currentPlayer($room, $players);
+            $previousCount = $current ? count(playersOnDevice($players, (int) $current['device_id'])) : 0;
+            $movingDrawer = $current && (int) $current['id'] === (int) $transfer['player_id'];
+            $db->prepare('UPDATE players SET device_id = ? WHERE id = ?')->execute([$targetId, $transfer['player_id']]);
+            foreach ($players as &$player) {
+                if ((int) $player['id'] === (int) $transfer['player_id']) $player['device_id'] = $targetId;
+            }
+            unset($player);
+            $current = currentPlayer($room, $players);
+            $currentCount = $current ? count(playersOnDevice($players, (int) $current['device_id'])) : 0;
+            $pending = (bool) $room['handover_pending'];
+            if (in_array($room['phase'], ['choosing', 'drawing'], true)) {
+                if ($movingDrawer || ($room['phase'] === 'choosing' && ($previousCount > 1) !== ($currentCount > 1))) {
+                    $pending = $currentCount > 1;
+                }
+                $deadline = $room['deadline'];
+                $seconds = $room['handover_seconds'];
+                if ($room['phase'] === 'drawing' && $room['mode'] === 'timed') {
+                    if ($pending && !(bool) $room['handover_pending'] && $deadline !== null) {
+                        $seconds = max(0, strtotime($deadline . ' UTC') - time());
+                        $deadline = null;
+                    } elseif (!$pending && (bool) $room['handover_pending'] && $seconds !== null) {
+                        $deadline = gmdate('Y-m-d H:i:s', time() + (int) $seconds);
+                        $seconds = null;
+                    }
+                }
+                $db->prepare('UPDATE rooms SET handover_pending = ?, handover_seconds = ?, deadline = ? WHERE id = ?')
+                    ->execute([(int) $pending, $seconds, $deadline, $room['id']]);
+            }
+            $db->prepare("UPDATE transfer_requests SET status = 'approved' WHERE id = ?")->execute([$requestId]);
+        } else {
+            fail(403, 'This transfer action is not available.');
+        }
+    } elseif ($action === 'rename' && ($host || $devicePlayers)) {
+        $playerId = number($input['playerId'] ?? null, 1, PHP_INT_MAX);
+        if (!$host && !in_array($playerId, array_map(fn ($player) => (int) $player['id'], $devicePlayers), true)) {
+            fail(403, 'You can only rename players on this device.');
         }
         $name = text($input['name'] ?? null, 60);
         $found = false;
@@ -219,7 +343,7 @@ try {
         $db->prepare('UPDATE players SET name = ? WHERE id = ? AND room_id = ?')->execute([$name, $playerId, $room['id']]);
     } elseif ($action === 'kick' && $host) {
         $playerId = number($input['playerId'] ?? null, 1, PHP_INT_MAX);
-        if ($playerId === (int) $players[0]['id']) {
+        if ($playerId === $hostPlayerId) {
             fail(400, 'The host cannot be removed.');
         }
         $found = false;
@@ -233,11 +357,21 @@ try {
             fail(404, 'Player not found.');
         }
         $db->prepare('UPDATE players SET active = 0 WHERE id = ? AND room_id = ?')->execute([$playerId, $room['id']]);
+        $db->prepare('DELETE FROM transfer_requests WHERE room_id = ? AND player_id = ?')->execute([$room['id'], $playerId]);
         if (in_array($room['phase'], ['choosing', 'drawing', 'between'], true) && count($activePlayers) - 1 < 2) {
-            $db->prepare("UPDATE rooms SET phase = 'finished', deadline = NULL, turn_winner_id = NULL WHERE id = ?")->execute([$room['id']]);
+            $db->prepare("UPDATE rooms SET phase = 'finished', deadline = NULL, handover_pending = 0, handover_seconds = NULL, turn_winner_id = NULL WHERE id = ?")->execute([$room['id']]);
         } elseif (in_array($room['phase'], ['choosing', 'drawing'], true)
             && (int) currentPlayer($room, $players)['id'] === $playerId) {
             finishTurn($db, (int) $room['id']);
+        } elseif ((bool) $room['handover_pending'] && in_array($room['phase'], ['choosing', 'drawing'], true)) {
+            $remainingPlayers = array_values(array_filter($players, fn ($player) => (int) $player['id'] !== $playerId));
+            $current = currentPlayer($room, $players);
+            if ($current && count(playersOnDevice($remainingPlayers, (int) $current['device_id'])) <= 1) {
+                $deadline = $room['handover_seconds'] === null ? $room['deadline']
+                    : gmdate('Y-m-d H:i:s', time() + (int) $room['handover_seconds']);
+                $db->prepare('UPDATE rooms SET handover_pending = 0, handover_seconds = NULL, deadline = ? WHERE id = ?')
+                    ->execute([$deadline, $room['id']]);
+            }
         }
     } elseif ($action === 'start' && $host && $room['phase'] === 'lobby') {
         if (count($activePlayers) < 2) {
@@ -260,27 +394,45 @@ try {
         if ($turnIndex + $totalTurns - 1 > 4294967295) {
             fail(409, 'This room has reached its game limit.');
         }
-        $db->prepare("UPDATE rooms SET phase = 'choosing', mode = ?, seconds_per_turn = ?, turns_per_player = ?, turn_index = ?, turn_winner_id = NULL WHERE id = ?")
-            ->execute([$mode, $seconds, $turns, $turnIndex, $room['id']]);
+        shuffle($activePlayers);
+        $stmt = $db->prepare('UPDATE players SET turn_order = ? WHERE id = ?');
+        foreach ($activePlayers as $order => $player) {
+            $stmt->execute([$order, $player['id']]);
+        }
+        $pending = needsHandover($activePlayers, $activePlayers[0]);
+        $db->prepare("UPDATE rooms SET phase = 'choosing', mode = ?, seconds_per_turn = ?, turns_per_player = ?, turn_index = ?, turn_winner_id = NULL, handover_pending = ?, handover_seconds = NULL WHERE id = ?")
+            ->execute([$mode, $seconds, $turns, $turnIndex, (int) $pending, $room['id']]);
     } elseif ($action === 'restart' && $host && $room['phase'] === 'finished') {
         if ((int) $room['turn_index'] >= 4294967295) {
             fail(409, 'This room has reached its game limit.');
         }
-        $db->prepare('UPDATE players SET score = 0 WHERE room_id = ?')->execute([$room['id']]);
+        $db->prepare('UPDATE players SET score = 0, turn_order = NULL WHERE room_id = ?')->execute([$room['id']]);
         $db->prepare('DELETE FROM players WHERE room_id = ? AND active = 0')->execute([$room['id']]);
         $db->prepare('DELETE FROM strokes WHERE room_id = ?')->execute([$room['id']]);
-        $db->prepare("UPDATE rooms SET phase = 'lobby', turn_index = turn_index + 1, answer = NULL, deadline = NULL, turn_winner_id = NULL, canvas_version = canvas_version + 1 WHERE id = ?")
+        $db->prepare("UPDATE rooms SET phase = 'lobby', turn_index = turn_index + 1, answer = NULL, deadline = NULL, turn_winner_id = NULL, handover_pending = 0, handover_seconds = NULL, canvas_version = canvas_version + 1 WHERE id = ?")
             ->execute([$room['id']]);
+    } elseif ($action === 'ready' && $drawerDevice && (bool) $room['handover_pending']
+        && in_array($room['phase'], ['choosing', 'drawing'], true)) {
+        $deadline = $room['handover_seconds'] === null ? $room['deadline']
+            : gmdate('Y-m-d H:i:s', time() + (int) $room['handover_seconds']);
+        $db->prepare('UPDATE rooms SET handover_pending = 0, handover_seconds = NULL, deadline = ? WHERE id = ?')
+            ->execute([$deadline, $room['id']]);
     } elseif ($action === 'choose' && $drawer && $room['phase'] === 'choosing') {
         $answer = text($input['answer'] ?? null, 160);
         $deadline = $room['mode'] === 'timed' ? gmdate('Y-m-d H:i:s', time() + (int) $room['seconds_per_turn']) : null;
         $db->prepare("UPDATE rooms SET phase = 'drawing', answer = ?, deadline = ? WHERE id = ?")->execute([$answer, $deadline, $room['id']]);
-    } elseif ($action === 'guess' && $me && !$drawer && $room['phase'] === 'drawing' && $room['mode'] === 'timed') {
+    } elseif ($action === 'guess' && $devicePlayers && !$drawerDevice && !(bool) $room['handover_pending']
+        && $room['phase'] === 'drawing' && $room['mode'] === 'timed') {
+        $playerId = count($devicePlayers) === 1 && !array_key_exists('playerId', $input)
+            ? (int) $devicePlayers[0]['id'] : number($input['playerId'] ?? null, 1, PHP_INT_MAX);
+        if (!in_array($playerId, array_map(fn ($player) => (int) $player['id'], $devicePlayers), true)) {
+            fail(403, 'Choose a player on this device.');
+        }
         $guess = text($input['guess'] ?? null, 160);
         $correct = normalizedAnswer($guess) === normalizedAnswer($room['answer']);
         if ($correct) {
-            $db->prepare('UPDATE players SET score = score + 1 WHERE id = ?')->execute([$me['id']]);
-            finishTurn($db, (int) $room['id'], (int) $me['id']);
+            $db->prepare('UPDATE players SET score = score + 1 WHERE id = ?')->execute([$playerId]);
+            finishTurn($db, (int) $room['id'], $playerId);
         }
         $db->commit();
         echo json_encode(['correct' => $correct], JSON_THROW_ON_ERROR);
@@ -305,7 +457,9 @@ try {
         if ($next === null) {
             $db->prepare("UPDATE rooms SET phase = 'finished' WHERE id = ?")->execute([$room['id']]);
         } else {
-            $db->prepare("UPDATE rooms SET phase = 'choosing', turn_index = ?, answer = NULL, turn_winner_id = NULL WHERE id = ?")->execute([$next, $room['id']]);
+            $pending = needsHandover($players, $players[$next % count($players)]);
+            $db->prepare("UPDATE rooms SET phase = 'choosing', turn_index = ?, answer = NULL, turn_winner_id = NULL, handover_pending = ?, handover_seconds = NULL WHERE id = ?")
+                ->execute([$next, (int) $pending, $room['id']]);
         }
     } elseif ($action === 'stroke' && $drawer && $room['phase'] === 'drawing') {
         $stroke = $input['stroke'] ?? null;
