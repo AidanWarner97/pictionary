@@ -106,6 +106,28 @@ $drawing = state($code);
 check(count($drawing['strokes']) === 1 && $drawing['strokes'][0]['data'] === $stroke, 'The display must receive strokes.');
 $delta = action('state', $code, '', ['canvasVersion' => $drawing['canvasVersion'], 'strokeCursor' => $drawing['strokes'][0]['id']]);
 check($delta['strokes'] === [], 'Unchanged strokes must not be sent again.');
+foreach ([
+    ['type' => 'unknown', 'points' => [[0, 0]]],
+    ['type' => 'fill', 'points' => [[0, 0], [1, 1]]],
+    ['type' => 'rectangle', 'points' => [[0, 0]]],
+    ['type' => 'ellipse', 'points' => [[0, 0], [1, 1], [0.5, 0.5]]],
+    ['type' => 'fill', 'points' => ['seed' => [0, 0]]],
+] as $invalid) {
+    action('stroke', $code, $drawer, ['stroke' => array_replace($stroke, $invalid)], 400);
+}
+$operations = [
+    array_replace($stroke, ['type' => 'rectangle']),
+    array_replace($stroke, ['type' => 'ellipse']),
+    array_replace($stroke, ['type' => 'fill', 'points' => [[1, 1]]]),
+];
+foreach ($operations as $operation) {
+    action('stroke', $code, $otherDevice, ['stroke' => $operation], 403);
+    action('stroke', $code, $drawer, ['stroke' => $operation]);
+}
+$newDrawing = action('state', $code, '', [
+    'canvasVersion' => $drawing['canvasVersion'], 'strokeCursor' => $drawing['strokes'][0]['id'],
+]);
+check(array_column($newDrawing['strokes'], 'data') === $operations, 'Shapes and fills must arrive in drawing order.');
 action('clear', $code, $drawer);
 $cleared = action('state', $code, '', ['canvasVersion' => $drawing['canvasVersion'], 'strokeCursor' => $drawing['strokes'][0]['id']]);
 check($cleared['canvasVersion'] !== $drawing['canvasVersion'] && $cleared['strokes'] === [], 'Clear must reset remote canvases.');

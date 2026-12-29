@@ -466,8 +466,15 @@ try {
         if (!is_array($stroke) || !isset($stroke['color'], $stroke['width'], $stroke['points'])
             || !is_string($stroke['color']) || !preg_match('/^#[0-9a-f]{6}$/i', $stroke['color'])
             || !is_numeric($stroke['width']) || $stroke['width'] < 1 || $stroke['width'] > 30
-            || !is_array($stroke['points']) || count($stroke['points']) < 1 || count($stroke['points']) > 200) {
+            || !is_array($stroke['points']) || !array_is_list($stroke['points'])
+            || count($stroke['points']) < 1 || count($stroke['points']) > 200) {
             fail(400, 'Invalid stroke.');
+        }
+        $type = $stroke['type'] ?? 'brush';
+        if (!in_array($type, ['brush', 'fill', 'rectangle', 'ellipse'], true)
+            || ($type === 'fill' && count($stroke['points']) !== 1)
+            || (in_array($type, ['rectangle', 'ellipse'], true) && count($stroke['points']) !== 2)) {
+            fail(400, 'Invalid drawing tool or points.');
         }
         foreach ($stroke['points'] as $point) {
             if (!is_array($point) || count($point) !== 2 || !is_numeric($point[0] ?? null) || !is_numeric($point[1] ?? null)

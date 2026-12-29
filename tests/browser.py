@@ -315,6 +315,10 @@ with tempfile.TemporaryDirectory(prefix="pictionary-browser-") as profile:
                     tools: tools.getBoundingClientRect().toJSON(),
                     controls: controls.toJSON(), height: innerHeight,
                     header: header.toJSON(), brand: brand.toJSON(), room: room.toJSON(),
+                    swatches: Array.from(document.querySelectorAll('.swatch'), swatch => swatch.getBoundingClientRect().toJSON()),
+                    palette: document.querySelector('.colour-tools').getBoundingClientRect().toJSON(),
+                    drawingTools: document.querySelector('.drawing-tools').getBoundingClientRect().toJSON(),
+                    toolButtons: Array.from(document.querySelectorAll('.drawing-tool'), button => button.getBoundingClientRect().toJSON()),
                     toolsClipped: tools.scrollHeight > tools.clientHeight + 1};
             """)
             assert layout["header"]["width"] < width, layout
@@ -332,8 +336,21 @@ with tempfile.TemporaryDirectory(prefix="pictionary-browser-") as profile:
                 assert layout["canvas"]["width"] >= 400, layout
             if width >= 600:
                 assert not layout["toolsClipped"], layout
+            rows = {}
+            for swatch in layout["swatches"]:
+                rows.setdefault(round(swatch["top"]), []).append(swatch)
+                assert 24 <= swatch["width"] < 44 and 24 <= swatch["height"] < 44, layout
+            assert sorted(len(row) for row in rows.values()) == [8, 8], layout
+            assert layout["palette"]["right"] <= layout["drawingTools"]["left"], layout
+            for tool_button in layout["toolButtons"]:
+                assert tool_button["width"] == 44 and tool_button["height"] == 44, layout
             for selector, container in [
+                (".drawing-tool[data-tool=brush]", "#tools"),
+                (".drawing-tool[data-tool=fill]", "#tools"),
+                (".drawing-tool[data-tool=rectangle]", "#tools"),
+                (".drawing-tool[data-tool=ellipse]", "#tools"),
                 (".swatch[aria-label=White]", "#tools"),
+                (".swatch[aria-label=Peach]", "#tools"),
                 ("#colour", "#tools"), ("#width", "#tools"), ("#clear", "#tools"),
                 ("#controls .winner-list button", "#controls"),
                 ("#controls > button", "#controls"),
@@ -355,6 +372,15 @@ with tempfile.TemporaryDirectory(prefix="pictionary-browser-") as profile:
             """)
         request("POST", prefix + "/window/rect", {"width": 1024, "height": 768})
         wait(lambda: execute("return innerWidth === 1024"), "Landscape viewport did not restore")
+        execute("document.querySelector('.drawing-tool[data-tool=fill]').focus()")
+        request("POST", prefix + "/actions", {"actions": [{
+            "type": "key", "id": "keyboard", "actions": [
+                {"type": "keyDown", "value": " "}, {"type": "keyUp", "value": " "},
+            ],
+        }]})
+        assert execute("return document.querySelector('.drawing-tool[aria-pressed=true]').dataset.tool") == "fill"
+        assert execute("return document.querySelectorAll('.drawing-tool[aria-pressed=true]').length") == 1
+        execute("document.querySelector('.drawing-tool[data-tool=brush]').click()")
         assert execute("return document.querySelector('#timer').textContent") == ""
         assert execute("return !!Array.from(document.querySelectorAll('#controls button')).find(b => b.textContent === 'Give up')")
         execute("document.querySelector('.swatch[aria-label=Red]').click()")
@@ -514,6 +540,105 @@ with tempfile.TemporaryDirectory(prefix="pictionary-browser-") as profile:
             return !pixels.some((value, index) => index % 4 === 3 && value > 0);
         """), "Cleared drawing remained on the TV display")
         select_window(host_window)
+        wait(lambda: execute("return !canvasState.strokes.length"), "Host clear did not synchronize")
+
+        def draw_tool(tool, colour, start, end=None, cancel=False):
+            position = execute("""
+                document.querySelector(`.drawing-tool[data-tool=\"${arguments[0]}\"]`).click();
+                const picker = document.querySelector('#colour');
+                picker.value = arguments[1];
+                picker.dispatchEvent(new Event('input'));
+                const canvas = document.querySelector('#board');
+                canvas.scrollIntoView({block: 'center'});
+                const rect = canvas.getBoundingClientRect();
+                return {x: rect.left, y: rect.top, width: rect.width, height: rect.height};
+            """, tool, colour)
+            x = round(position["x"] + position["width"] * start[0])
+            y = round(position["y"] + position["height"] * start[1])
+            actions = [
+                {"type": "pointerMove", "duration": 0, "x": x, "y": y},
+                {"type": "pointerDown", "button": 0},
+            ]
+            if end is not None:
+                actions.append({
+                    "type": "pointerMove", "duration": 150,
+                    "x": round(position["x"] + position["width"] * end[0]),
+                    "y": round(position["y"] + position["height"] * end[1]),
+                })
+            if not cancel:
+                actions.append({"type": "pointerUp", "button": 0})
+            request("POST", prefix + "/actions", {"actions": [{
+                "type": "pointer", "id": "pen", "parameters": {"pointerType": "mouse"},
+                "actions": actions,
+            }]})
+            if cancel:
+                execute("""
+                    document.querySelector('#board').dispatchEvent(new PointerEvent('pointercancel', {
+                        pointerId: pointerId, bubbles: true
+                    }));
+                """)
+                request("DELETE", prefix + "/actions")
+
+        def pixels():
+            return execute("""
+                const context = document.querySelector('#board').getContext('2d');
+                return [[400, 260], [50, 50], [800, 130], [800, 260]].map(([x, y]) =>
+                    Array.from(context.getImageData(x, y, 1, 1).data));
+            """)
+
+        draw_tool("rectangle", "#000000", (0.65, 0.65), (0.15, 0.15))
+        wait(lambda: execute("return canvasState.strokes.length") == 1, "Rectangle was not saved")
+        # A cancelled preview must neither replace the committed drawing nor be sent.
+        before_cancel = execute("return canvas.toDataURL()")
+        draw_tool("ellipse", "#2b65d9", (0.1, 0.1), (0.9, 0.9), cancel=True)
+        assert execute("return canvas.toDataURL()") == before_cancel
+        assert execute("return canvasState.strokes.length") == 1
+        draw_tool("fill", "#f28bb6", (0.4, 0.4))
+        draw_tool("ellipse", "#2b65d9", (0.7, 0.2), (0.9, 0.6))
+        wait(lambda: execute("return canvasState.strokes.length") == 3, "Shape and fill were not saved")
+        expected_pixels = pixels()
+        assert expected_pixels[0] == [242, 139, 182, 255], expected_pixels
+        assert expected_pixels[1] == [0, 0, 0, 0], expected_pixels
+        assert expected_pixels[2][2] > 150 and expected_pixels[2][3] > 0, expected_pixels
+        assert expected_pixels[3] == [0, 0, 0, 0], expected_pixels
+        host_image = execute("return canvas.toDataURL()")
+        select_window(display_window)
+        wait(lambda: execute("return canvasState.strokes.length") == 3, "TV did not receive shapes and fill")
+        assert pixels() == expected_pixels
+        assert execute("return document.querySelector('#board').toDataURL()") == host_image
+        request("POST", prefix + "/refresh", {})
+        wait(lambda: execute("return canvasState?.strokes.length") == 3, "TV did not replay the drawing")
+        assert pixels() == expected_pixels
+        select_window(host_window)
+        request("POST", prefix + "/refresh", {})
+        wait(lambda: execute("return canvasState?.strokes.length") == 3, "Drawer did not replay the drawing")
+        assert pixels() == expected_pixels
+        execute("document.querySelector('#clear').click()")
+        wait(lambda: execute("return !canvasState.strokes.length"), "Clear did not remove tool operations")
+        # The bottom-right edge is a valid seed; repeated same-colour fills must terminate.
+        execute("""
+            const test = document.createElement('canvas');
+            test.width = 1000;
+            test.height = 650;
+            const fill = {type: 'fill', color: '#8b5135', width: 5, points: [[1, 1]]};
+            drawStroke(test, fill);
+            drawStroke(test, fill);
+            const context = test.getContext('2d');
+            if (!Array.from(context.getImageData(0, 0, 1000, 650).data).every((v, i) =>
+                v === [139, 81, 53, 255][i % 4])) throw new Error('Edge fill did not cover blank paper');
+            drawStroke(test, {...fill, color: '#ffffff'});
+            if (context.getImageData(500, 300, 1, 1).data.some(v => v !== 255)) {
+                throw new Error('White fill did not replace the previous colour');
+            }
+            context.clearRect(0, 0, test.width, test.height);
+            drawStroke(test, {type: 'ellipse', color: '#000000', width: 5, points: [[0.2, 0.2], [0.8, 0.8]]});
+            drawStroke(test, {...fill, points: [[0.5, 0.5]]});
+            const inside = context.getImageData(500, 325, 1, 1).data;
+            const outside = context.getImageData(0, 0, 1, 1).data;
+            if (inside[0] !== 139 || inside[3] !== 255 || outside[3] !== 0) {
+                throw new Error('Fill leaked through the ellipse outline');
+            }
+        """)
         winner = execute("return document.querySelector('#controls .winner-list li span').textContent")
         execute("document.querySelector('#controls .winner-list button').click()")
         wait(lambda: execute("return document.querySelector('#controls').textContent.includes('secret word')"),
@@ -787,8 +912,30 @@ with tempfile.TemporaryDirectory(prefix="pictionary-browser-") as profile:
             input.value = 'Star';
             input.form.requestSubmit();
         """)
+        wait(lambda: execute("return document.body.classList.contains('drawing-mode')"),
+             "Timed drawer tools did not appear")
+        draw_tool("rectangle", "#000000", (0.15, 0.15), (0.65, 0.65))
+        draw_tool("fill", "#f28bb6", (0.4, 0.4))
         select_window(guess_guest)
         wait(lambda: execute("return !!document.querySelector('#controls input[name=guess]')"), "Shared device did not get a guess form")
+        wait(lambda: execute("return canvasState?.strokes.length") == 2, "Player did not receive shapes and fill")
+        assert pixels()[0] == [242, 139, 182, 255], "Player did not render the filled rectangle"
+        for width, height in [(1024, 768), (600, 900), (360, 640)]:
+            request("POST", prefix + "/window/rect", {"width": width, "height": height})
+            wait(lambda: execute("return innerWidth") == width, "Viewer viewport did not resize")
+            layout = execute("""
+                const board = document.querySelector('#board').getBoundingClientRect();
+                const scores = document.querySelector('#scores').getBoundingClientRect();
+                const controls = document.querySelector('#controls').getBoundingClientRect();
+                return {board: board.toJSON(), scores: scores.toJSON(), controls: controls.toJSON(),
+                    viewer: document.body.classList.contains('viewing-mode'),
+                    overflow: document.documentElement.scrollWidth > innerWidth, height: innerHeight};
+            """)
+            assert layout["viewer"] and not layout["overflow"], layout
+            assert layout["board"]["height"] <= layout["height"] * 0.35, layout
+            assert abs(layout["board"]["width"] / layout["board"]["height"] - 1000 / 650) < 0.02, layout
+            assert layout["controls"]["top"] < layout["height"], layout
+            assert layout["scores"]["top"] < layout["height"], layout
         execute("""
             const select = document.querySelector('#controls select');
             select.value = Array.from(select.options).find(option => option.textContent === 'Buddy').value;

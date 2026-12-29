@@ -17,6 +17,8 @@ let drawing = false;
 let pointerId = null;
 let points = [];
 let currentStroke = null;
+let shapePreview = null;
+let selectedTool = 'brush';
 let strokeQueue = Promise.resolve();
 let canvasState = null;
 const canvas = $('board');
@@ -105,6 +107,7 @@ $('leave').addEventListener('click', () => {
   handoverTransfersKey = '';
   if ($('handover').open) $('handover').close();
   document.body.classList.remove('drawing-mode');
+  document.body.classList.remove('viewing-mode');
   $('game').hidden = true;
   $('welcome').hidden = false;
   $('room-label').textContent = '';
@@ -431,11 +434,7 @@ async function update() {
     }, credentials.token);
     if (!credentials || next.code !== credentials.code) return;
     if (drawing && (next.phase !== 'drawing' || next.turn !== currentStroke.turn || !next.isDrawer)) {
-      if (canvas.hasPointerCapture(pointerId)) canvas.releasePointerCapture(pointerId);
-      drawing = false;
-      pointerId = null;
-      currentStroke = null;
-      points = [];
+      cancelDrawing();
     }
     state = next;
     canvasState = updateCanvasState(canvasState, state);
@@ -447,6 +446,7 @@ async function update() {
     $('board-wrap').hidden = state.phase !== 'drawing';
     $('tools').hidden = !(state.phase === 'drawing' && state.isDrawer);
     document.body.classList.toggle('drawing-mode', state.phase === 'drawing' && state.isDrawer);
+    document.body.classList.toggle('viewing-mode', state.phase === 'drawing' && !state.isDrawer);
     renderPlayerManagement(state);
     renderTransfers(state);
     renderHandover(state);
@@ -456,10 +456,12 @@ async function update() {
       state.turnWinnerId, showRoster ? state.players.map(player => [player.id, player.name]) : null]);
     if (viewKey !== key) {
       renderControls(state);
-      renderStrokes(canvas, canvasState.strokes);
+      if (!drawing) renderStrokes(canvas, canvasState.strokes);
       viewKey = key;
-    } else if (!state.isDrawer || state.phase !== 'drawing' || canvasState.reset) {
+    } else if (!drawing && canvasState.reset) {
       renderStrokes(canvas, canvasState.strokes);
+    } else if (!drawing && !state.isDrawer) {
+      state.strokes.forEach(stroke => drawStroke(canvas, stroke.data));
     }
     if (state.isHost && state.castAppId && !castLoaded) setupCast(state.castAppId);
   } catch (error) {
@@ -471,6 +473,7 @@ async function update() {
     drawing = false;
     pointerId = null;
     currentStroke = null;
+    shapePreview = null;
     points = [];
     viewKey = '';
     playerListKey = '';
@@ -478,6 +481,7 @@ async function update() {
     handoverTransfersKey = '';
     if ($('handover').open) $('handover').close();
     document.body.classList.remove('drawing-mode');
+    document.body.classList.remove('viewing-mode');
     $('game').hidden = true;
     $('welcome').hidden = false;
     $('room-label').textContent = '';
@@ -493,45 +497,88 @@ function position(event) {
     Math.max(0, Math.min(1, (event.clientY - rect.top) / rect.height))];
 }
 
-function flushPoints() {
-  if (!currentStroke || !points.length) return;
-  const segment = {color: currentStroke.color, width: currentStroke.width, points: points.slice()};
-  points = [points[points.length - 1]];
+function sendDrawing(segment, turn) {
   const code = credentials.code;
   const token = credentials.token;
-  const turn = currentStroke.turn;
   strokeQueue = strokeQueue.then(() => request('stroke', {code, turn, stroke: segment}, token))
     .catch(error => notice(`Drawing could not be saved: ${error.message}`));
+}
+
+function flushPoints() {
+  if (!currentStroke || currentStroke.type !== 'brush' || !points.length) return;
+  sendDrawing({color: currentStroke.color, width: currentStroke.width, points: points.slice()}, currentStroke.turn);
+  points = [points[points.length - 1]];
+}
+
+function cancelDrawing() {
+  if (shapePreview) canvas.getContext('2d').putImageData(shapePreview, 0, 0);
+  const capturedPointer = pointerId;
+  drawing = false;
+  pointerId = null;
+  currentStroke = null;
+  shapePreview = null;
+  points = [];
+  if (capturedPointer !== null && canvas.hasPointerCapture(capturedPointer)) canvas.releasePointerCapture(capturedPointer);
 }
 
 canvas.addEventListener('pointerdown', event => {
   if (!state || !state.isDrawer || state.phase !== 'drawing' || drawing) return;
   event.preventDefault();
+  const type = selectedTool;
+  const stroke = {type, color: $('colour').value, width: Number($('width').value), points: [position(event)]};
+  if (type === 'fill') {
+    drawStroke(canvas, stroke);
+    sendDrawing(stroke, state.turn);
+    return;
+  }
   canvas.setPointerCapture(event.pointerId);
   drawing = true;
   pointerId = event.pointerId;
-  currentStroke = {color: $('colour').value, width: Number($('width').value), turn: state.turn};
-  points = [position(event)];
-  drawStroke(canvas, {...currentStroke, points});
+  currentStroke = {...stroke, turn: state.turn};
+  points = stroke.points;
+  if (type === 'brush') drawStroke(canvas, {...currentStroke, points});
+  else shapePreview = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height);
 });
 canvas.addEventListener('pointermove', event => {
   if (!drawing || !canvas.hasPointerCapture(event.pointerId)) return;
   const next = position(event);
+  if (currentStroke.type !== 'brush') {
+    points = [points[0], next];
+    canvas.getContext('2d').putImageData(shapePreview, 0, 0);
+    drawStroke(canvas, {...currentStroke, points});
+    return;
+  }
   drawStroke(canvas, {...currentStroke, points: [points[points.length - 1], next]});
   points.push(next);
   if (points.length >= 100) flushPoints();
 });
 function endStroke(event) {
   if (!drawing || !canvas.hasPointerCapture(event.pointerId)) return;
-  flushPoints();
-  drawing = false;
-  pointerId = null;
-  currentStroke = null;
-  points = [];
+  if (currentStroke.type === 'brush') flushPoints();
+  else if (event.type === 'pointerup') {
+    points = [points[0], position(event)];
+    canvas.getContext('2d').putImageData(shapePreview, 0, 0);
+    const stroke = {type: currentStroke.type, color: currentStroke.color, width: currentStroke.width, points};
+    drawStroke(canvas, stroke);
+    sendDrawing(stroke, currentStroke.turn);
+    shapePreview = null;
+  }
+  cancelDrawing();
 }
 canvas.addEventListener('pointerup', endStroke);
 canvas.addEventListener('pointercancel', endStroke);
+canvas.addEventListener('lostpointercapture', () => {
+  if (drawing) {
+    flushPoints();
+    cancelDrawing();
+  }
+});
 setInterval(() => { if (drawing && points.length > 1) flushPoints(); }, 150);
+const drawingTools = document.querySelectorAll('.drawing-tool');
+drawingTools.forEach(tool => tool.addEventListener('click', () => {
+  selectedTool = tool.dataset.tool;
+  drawingTools.forEach(button => button.setAttribute('aria-pressed', String(button === tool)));
+}));
 const colourInput = $('colour');
 const swatches = document.querySelectorAll('.swatch');
 function updateSwatches() {
@@ -546,6 +593,10 @@ swatches.forEach(swatch => swatch.addEventListener('click', () => {
 colourInput.addEventListener('input', updateSwatches);
 colourInput.addEventListener('change', updateSwatches);
 $('clear').addEventListener('click', safely(async () => {
+  if (drawing) {
+    flushPoints();
+    cancelDrawing();
+  }
   await strokeQueue;
   await act('clear');
   renderStrokes(canvas, []);

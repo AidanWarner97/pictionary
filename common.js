@@ -64,6 +64,10 @@ function updateCanvasState(previous, state) {
 
 function drawStroke(canvas, stroke) {
   if (!stroke.points.length) return;
+  if (stroke.type === 'fill') {
+    fillArea(canvas, stroke.points[0], stroke.color);
+    return;
+  }
   const ctx = canvas.getContext('2d');
   ctx.strokeStyle = stroke.color;
   ctx.fillStyle = stroke.color;
@@ -72,6 +76,17 @@ function drawStroke(canvas, stroke) {
   ctx.lineJoin = 'round';
   const [x, y] = stroke.points[0];
   ctx.beginPath();
+  if (stroke.type === 'rectangle' || stroke.type === 'ellipse') {
+    const [endX, endY] = stroke.points[1];
+    const left = Math.min(x, endX) * canvas.width;
+    const top = Math.min(y, endY) * canvas.height;
+    const width = Math.abs(endX - x) * canvas.width;
+    const height = Math.abs(endY - y) * canvas.height;
+    if (stroke.type === 'rectangle') ctx.rect(left, top, width, height);
+    else ctx.ellipse(left + width / 2, top + height / 2, width / 2, height / 2, 0, 0, Math.PI * 2);
+    ctx.stroke();
+    return;
+  }
   ctx.moveTo(x * canvas.width, y * canvas.height);
   if (stroke.points.length === 1) {
     ctx.arc(x * canvas.width, y * canvas.height, stroke.width / 2, 0, Math.PI * 2);
@@ -80,6 +95,58 @@ function drawStroke(canvas, stroke) {
   }
   stroke.points.slice(1).forEach(point => ctx.lineTo(point[0] * canvas.width, point[1] * canvas.height));
   ctx.stroke();
+}
+
+function fillArea(canvas, point, color) {
+  const ctx = canvas.getContext('2d');
+  const {width, height} = canvas;
+  const image = ctx.getImageData(0, 0, width, height);
+  const data = image.data;
+  const start = Math.min(height - 1, Math.floor(point[1] * height)) * width
+    + Math.min(width - 1, Math.floor(point[0] * width));
+  const visibleColor = index => {
+    const alpha = data[index * 4 + 3] / 255;
+    return [0, 1, 2].map(channel => Math.round(data[index * 4 + channel] * alpha + 255 * (1 - alpha)));
+  };
+  const target = visibleColor(start);
+  const replacement = [1, 3, 5].map(offset => parseInt(color.slice(offset, offset + 2), 16));
+  if (target.every((value, channel) => value === replacement[channel])) return;
+
+  const visited = new Uint8Array(width * height);
+  const stack = new Uint32Array(width * height);
+  let length = 1;
+  stack[0] = start;
+  visited[start] = 1;
+  const enqueue = index => {
+    if (!visited[index]) {
+      visited[index] = 1;
+      stack[length++] = index;
+    }
+  };
+  while (length) {
+    const index = stack[--length];
+    const offset = index * 4;
+    const alpha = data[offset + 3] / 255;
+    // Compare on white paper so transparent pixels and antialiased edges behave alike.
+    let matches = true;
+    for (let channel = 0; channel < 3; channel++) {
+      if (Math.abs(data[offset + channel] * alpha + 255 * (1 - alpha) - target[channel]) > 24) {
+        matches = false;
+        break;
+      }
+    }
+    if (!matches) continue;
+    data[offset] = replacement[0];
+    data[offset + 1] = replacement[1];
+    data[offset + 2] = replacement[2];
+    data[offset + 3] = 255;
+    const x = index % width;
+    if (x > 0) enqueue(index - 1);
+    if (x < width - 1) enqueue(index + 1);
+    if (index >= width) enqueue(index - width);
+    if (index < width * (height - 1)) enqueue(index + width);
+  }
+  ctx.putImageData(image, 0, 0);
 }
 
 function heading(state) {
