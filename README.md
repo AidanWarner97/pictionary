@@ -25,11 +25,17 @@ For local development, set `PICTIONARY_CONFIG` and run `php -S 127.0.0.1:8000` f
 
 ### Upgrading an existing installation
 
-Back up the database and finish any games in progress before upgrading. Run each migration **once**, in order: [`001-player-management.sql`](migrations/001-player-management.sql) if it has not already been applied, then [`002-shared-devices.sql`](migrations/002-shared-devices.sql). In DirectAdmin, open phpMyAdmin, select the existing Pictionary database, and run each file's statements in the SQL tab. Do not re-import `schema.sql` into an existing installation. New installations use `schema.sql` and do not need these migrations.
+Back up the database and finish any games in progress before upgrading. Run each migration **once**, in order: [`001-player-management.sql`](migrations/001-player-management.sql), [`002-shared-devices.sql`](migrations/002-shared-devices.sql), then [`003-room-expiry.sql`](migrations/003-room-expiry.sql), skipping those already applied. In DirectAdmin, open phpMyAdmin, select the existing Pictionary database, and run each file's statements in the SQL tab. Apply the migrations before deploying the updated PHP files. Do not re-import `schema.sql` into an existing installation. New installations use `schema.sql` and do not need these migrations.
 
 The fill and shape tools do not require a database migration. Refresh all player and TV pages after deploying the update so every device uses the updated drawing renderer.
 
 The database stores rooms, player names, scores, answers and drawing strokes. Room codes permit anyone with the code to see the public display and, before the game starts, join the room. Keep codes private if needed. No accounts are required; host and player credentials stay in browser local storage. Clearing site data or using **Leave this device** loses that device's identity, including host control. Reopening on the same device retains it.
+
+### Automatic room cleanup
+
+Rooms expire after seven days without successful player or TV activity, including display polling. Leaving a player page or TV display open keeps its room active. Activity timestamps are refreshed at most once a minute to avoid a database write for every drawing poll. Failed requests do not extend a room's lifetime.
+
+Expired rooms and their players, devices, scores, transfer requests and drawings are deleted automatically in batches of up to 25 when a room is created and on approximately 1% of other API requests. No cron job is required. With no site traffic, physical deletion waits until requests resume, but expired rooms cannot be reopened. Player and TV pages return to their join screens when their room has expired. Existing rooms get a full seven-day grace period when migration `003-room-expiry.sql` is applied.
 
 ## Playing
 
@@ -65,6 +71,13 @@ PICTIONARY_TEST_URL=http://127.0.0.1:8000/api.php php tests/integration.php
 ```
 
 The integration test creates rooms and leaves them in the test database. For the concurrent-scoring test to exercise parallel requests, use a multi-worker server, for example `PHP_CLI_SERVER_WORKERS=4 php -S 127.0.0.1:8000` on platforms that support it.
+
+To also test seven-day expiry, activity tracking and cascading deletion, provide that isolated database's configuration explicitly. This command runs the integration tests followed by the expiry tests and deliberately ages test rooms:
+
+```sh
+PICTIONARY_TEST_URL=http://127.0.0.1:8000/api.php \
+PICTIONARY_TEST_CONFIG=/absolute/path/to/test-config.php php tests/room-expiry.php
+```
 
 An optional browser test requires Python 3, Chromium/Chrome and a matching ChromeDriver:
 

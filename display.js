@@ -64,6 +64,18 @@ async function update() {
       }
     }
     phase = state.phase;
+  } catch (error) {
+    if (error.code === 'ROOM_NOT_FOUND') {
+      code = '';
+      sessionStorage.removeItem('draw-together-display');
+      canvasState = null;
+      phase = null;
+      pollDelay = 1000;
+      $('display-game').hidden = true;
+      $('display-join').hidden = false;
+      $('room-label').textContent = '';
+    }
+    throw error;
   } finally {
     polling = false;
   }

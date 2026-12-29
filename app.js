@@ -465,7 +465,7 @@ async function update() {
     }
     if (state.isHost && state.castAppId && !castLoaded) setupCast(state.castAppId);
   } catch (error) {
-    if (error.code !== 'PLAYER_REMOVED') throw error;
+    if (!['PLAYER_REMOVED', 'ROOM_NOT_FOUND'].includes(error.code)) throw error;
     localStorage.removeItem('draw-together');
     credentials = null;
     state = null;

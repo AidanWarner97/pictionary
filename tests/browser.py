@@ -1082,6 +1082,28 @@ with tempfile.TemporaryDirectory(prefix="pictionary-browser-") as profile:
             }).then(response => response.json());
         """, pending_move)
         assert target_state["needsReady"] and "suggestions" not in target_state
+        for handle, welcome, game, storage, key in [
+            (guess_host, "#welcome", "#game", "localStorage", "draw-together"),
+            (tie_window, "#display-join", "#display-game", "sessionStorage", "draw-together-display"),
+        ]:
+            select_window(handle)
+            execute("""
+                const originalFetch = window.fetch;
+                window.fetch = (url, options) => {
+                    if (options?.body && JSON.parse(options.body).action === 'state') {
+                        return Promise.resolve(new Response(JSON.stringify({
+                            error: 'Room not found or expired. Please create or join another room.',
+                            code: 'ROOM_NOT_FOUND'
+                        }), {status: 404, headers: {'Content-Type': 'application/json'}}));
+                    }
+                    return originalFetch(url, options);
+                };
+            """)
+            wait(lambda: execute("return !document.querySelector(arguments[0]).hidden", welcome),
+                 "Expired room did not return to the join screen")
+            assert execute("return document.querySelector(arguments[0]).hidden", game)
+            assert execute("return window[arguments[0]].getItem(arguments[1])", storage, key) is None
+            assert "expired" in execute("return document.querySelector('#notice').textContent")
         print("Browser host and TV display test passed.")
     finally:
         if session:

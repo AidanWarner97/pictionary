@@ -86,6 +86,10 @@ try {
         }
     }
 
+    if ($action === 'create' || random_int(1, 100) === 1) {
+        $db->exec('DELETE FROM rooms WHERE last_active_at < UTC_TIMESTAMP() - INTERVAL 7 DAY LIMIT 25');
+    }
+
     if ($action === 'create') {
         $name = text($input['name'] ?? null, 60);
         $mode = $input['mode'] ?? '';
@@ -115,11 +119,15 @@ try {
         fail(400, 'Invalid room code.');
     }
     $db->beginTransaction();
-    $stmt = $db->prepare('SELECT * FROM rooms WHERE code = ? FOR UPDATE');
+    $stmt = $db->prepare('SELECT *, last_active_at <= UTC_TIMESTAMP() - INTERVAL 1 MINUTE AS needs_touch
+        FROM rooms WHERE code = ? AND last_active_at >= UTC_TIMESTAMP() - INTERVAL 7 DAY FOR UPDATE');
     $stmt->execute([$code]);
     $room = $stmt->fetch(PDO::FETCH_ASSOC);
     if (!$room) {
-        fail(404, 'Room not found.');
+        fail(404, 'Room not found or expired. Please create or join another room.', 'ROOM_NOT_FOUND');
+    }
+    if ($room['needs_touch']) {
+        $db->prepare('UPDATE rooms SET last_active_at = UTC_TIMESTAMP() WHERE id = ?')->execute([$room['id']]);
     }
     expireTurn($db, $room);
     $stmt = $db->prepare('SELECT * FROM players WHERE room_id = ? ORDER BY id');
