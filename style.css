@@ -389,17 +389,19 @@ body.viewing-mode .game-heading h1 { margin-bottom: .7rem; font-size: clamp(1.3r
 .fireworks { position: fixed; inset: 0; z-index: 5; overflow: hidden; pointer-events: none; }
 .fireworks span {
   position: absolute;
-  top: 24%;
-  left: 18%;
+  top: 50%;
+  left: 50%;
   width: 10px;
   height: 10px;
   border-radius: 50%;
+  opacity: 0;
+  transform: scale(0);
   color: #e85f54;
   box-shadow: 0 -62px, 44px -44px, 62px 0, 44px 44px, 0 62px, -44px 44px, -62px 0, -44px -44px;
-  animation: firework 2.4s ease-out infinite;
+  animation: firework 2.4s ease-out infinite both;
 }
-.fireworks span:nth-child(2) { top: 35%; left: 80%; color: #5266d3; animation-delay: .8s; }
-.fireworks span:nth-child(3) { top: 67%; left: 50%; color: #e5a914; animation-delay: 1.6s; }
+.fireworks span:nth-child(2) { color: #5266d3; animation-delay: .8s; }
+.fireworks span:nth-child(3) { color: #e5a914; animation-delay: 1.6s; }
 @keyframes firework {
   0%, 12% { transform: scale(0); opacity: 0; }
   25% { opacity: 1; }

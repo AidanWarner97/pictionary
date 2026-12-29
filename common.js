@@ -149,6 +149,15 @@ function fillArea(canvas, point, color) {
   ctx.putImageData(image, 0, 0);
 }
 
+function positionFirework(burst) {
+  burst.style.left = `${12 + Math.random() * 76}%`;
+  burst.style.top = `${15 + Math.random() * 70}%`;
+}
+
+document.querySelectorAll('#fireworks span').forEach(burst => {
+  burst.addEventListener('animationiteration', () => positionFirework(burst));
+});
+
 function heading(state) {
   const labels = {
     lobby: ['Waiting room', 'Get everyone together'],
@@ -161,6 +170,10 @@ function heading(state) {
   $('game-title').textContent = labels[state.phase][1];
   $('timer').textContent = state.remaining === null ? '' : `${Math.floor(state.remaining / 60)}:${String(state.remaining % 60).padStart(2, '0')}`;
   $('room-label').textContent = `Room ${state.code}`;
-  $('fireworks').hidden = state.phase !== 'finished';
+  const fireworks = $('fireworks');
+  if (state.phase === 'finished' && fireworks.hidden) {
+    Array.from(fireworks.children).forEach(positionFirework);
+  }
+  fireworks.hidden = state.phase !== 'finished';
   scores(state);
 }

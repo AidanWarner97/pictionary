@@ -85,6 +85,65 @@ with tempfile.TemporaryDirectory(prefix="pictionary-browser-") as profile:
         def select_window(handle):
             request("POST", prefix + "/window", {"handle": handle})
 
+        def check_fireworks():
+            positions = execute("""
+                return Array.from(document.querySelectorAll('#fireworks span'), burst => {
+                    const animation = burst.getAnimations()[0];
+                    animation.pause();
+                    animation.currentTime = 0;
+                    if (getComputedStyle(burst).opacity !== '0') {
+                        throw new Error('Firework is visible before its delayed animation');
+                    }
+                    const {delay, duration} = animation.effect.getTiming();
+                    animation.currentTime = delay + duration * 0.25;
+                    if (getComputedStyle(burst).opacity !== '1') {
+                        throw new Error('Firework never becomes visible');
+                    }
+                    animation.currentTime = delay + duration * 0.75;
+                    if (getComputedStyle(burst).opacity !== '0') {
+                        throw new Error('Firework remains visible after bursting');
+                    }
+                    animation.currentTime = 0;
+                    const left = parseFloat(burst.style.left);
+                    const top = parseFloat(burst.style.top);
+                    if (!(left >= 12 && left <= 88 && top >= 15 && top <= 85)) {
+                        throw new Error('Firework position was not initialized');
+                    }
+                    return [burst.style.left, burst.style.top];
+                });
+            """)
+            execute("""
+                const code = document.querySelector('#room-label').textContent.replace('Room ', '');
+                return request('state', {code}).then(snapshot => heading(snapshot));
+            """)
+            assert execute("""
+                return Array.from(document.querySelectorAll('#fireworks span'), burst =>
+                    [burst.style.left, burst.style.top]);
+            """) == positions, "Polling must not reset firework positions"
+            execute("""
+                window.fireworkIteration = null;
+                const burst = document.querySelector('#fireworks span');
+                burst.addEventListener('animationiteration', () => {
+                    window.fireworkIteration = {
+                        position: [burst.style.left, burst.style.top],
+                        opacity: getComputedStyle(burst).opacity
+                    };
+                }, {once: true});
+                const animation = burst.getAnimations()[0];
+                const {delay, duration} = animation.effect.getTiming();
+                animation.currentTime = delay + duration - 25;
+                animation.play();
+            """)
+            wait(lambda: execute("return !!window.fireworkIteration"),
+                 "Firework did not repeat its animation")
+            iteration = execute("return window.fireworkIteration")
+            assert iteration["position"] != positions[0], "Firework repeated at the same position"
+            assert iteration["opacity"] == "0", "Firework moved while visible"
+            execute("""
+                document.querySelectorAll('#fireworks span').forEach(burst =>
+                    burst.getAnimations()[0].play());
+            """)
+
         navigate(url)
         for width, height in [(1280, 900), (1024, 768), (600, 900), (360, 640)]:
             request("POST", prefix + "/window/rect", {"width": width, "height": height})
@@ -682,11 +741,13 @@ with tempfile.TemporaryDirectory(prefix="pictionary-browser-") as profile:
         execute("Array.from(document.querySelectorAll('#controls button')).find(b => b.textContent === 'Final scores').click()")
         wait(lambda: execute("return !!Array.from(document.querySelectorAll('#controls button')).find(b => b.textContent === 'Restart game')"),
              "Restart button did not appear")
+        check_fireworks()
         select_window(display_window)
         wait(lambda: execute("return document.querySelector('#phase-label').textContent === 'Game over'"),
              "TV did not show final scores")
         assert execute("return document.querySelector('#winner-banner').textContent") == f"Winner: {winner}"
         assert execute("return !document.querySelector('#fireworks').hidden")
+        check_fireworks()
         assert execute("return document.querySelector('#scores .score-winner').textContent.includes(arguments[0])", winner)
         request("POST", prefix + "/goog/cdp/execute", {
             "cmd": "Emulation.setEmulatedMedia",
@@ -697,6 +758,7 @@ with tempfile.TemporaryDirectory(prefix="pictionary-browser-") as profile:
         execute("Array.from(document.querySelectorAll('#controls button')).find(b => b.textContent === 'Restart game').click()")
         wait(lambda: execute("return !!document.querySelector('#controls select[name=mode]')"),
              "Restart did not return to the lobby")
+        assert execute("return document.querySelector('#fireworks').hidden")
         assert execute("return document.querySelector('#room-code').textContent") == room
         assert execute("return Array.from(document.querySelectorAll('#scores strong')).every(score => score.textContent === '0')")
         assert execute("return document.querySelector('#controls select[name=mode]').value") == "manual"
