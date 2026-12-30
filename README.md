@@ -11,7 +11,7 @@ A browser-based drawing and guessing game using PHP and MariaDB. The host can ad
 
 ## Installation
 
-1. Copy the application into the web directory served at `/pictionary/`.
+1. Copy the application into the web directory served at `/pictionary/`, including the `icons/` directory.
 2. Create a MariaDB database and user, grant that user access to the database, and import the schema:
 
    ```sh
@@ -28,6 +28,8 @@ For local development, set `PICTIONARY_CONFIG` and run `php -S 127.0.0.1:8000` f
 Back up the database and finish any games in progress before upgrading. Run each migration **once**, in order: [`001-player-management.sql`](migrations/001-player-management.sql), [`002-shared-devices.sql`](migrations/002-shared-devices.sql), then [`003-room-expiry.sql`](migrations/003-room-expiry.sql), skipping those already applied. In DirectAdmin, open phpMyAdmin, select the existing Pictionary database, and run each file's statements in the SQL tab. Apply the migrations before deploying the updated PHP files. Do not re-import `schema.sql` into an existing installation. New installations use `schema.sql` and do not need these migrations.
 
 The fill and shape tools do not require a database migration. Refresh all player and TV pages after deploying the update so every device uses the updated drawing renderer.
+
+Interface icons are local [Lucide](https://lucide.dev/) SVGs in `icons/`, loaded as CSS masks to inherit the interface colours. No icon library or CDN is needed. Their licence and attribution are included in [`icons/LICENSE`](icons/LICENSE).
 
 The database stores rooms, player names, scores, answers and drawing strokes. Room codes permit anyone with the code to see the public display and, before the game starts, join the room. Keep codes private if needed. No accounts are required; host and player credentials stay in browser local storage. Clearing site data or using **Leave this device** loses that device's identity, including host control. Reopening on the same device retains it.
 

@@ -85,6 +85,34 @@ with tempfile.TemporaryDirectory(prefix="pictionary-browser-") as profile:
         def select_window(handle):
             request("POST", prefix + "/window", {"handle": handle})
 
+        def check_icons():
+            execute("""
+                const icons = Array.from(document.querySelectorAll('.icon'));
+                if (!icons.length) throw new Error('No imported icons found');
+                return Promise.all(icons.map(async icon => {
+                    if (!icon.closest('[aria-hidden="true"]')) {
+                        throw new Error('Decorative icon is exposed to screen readers');
+                    }
+                    const mask = getComputedStyle(icon).maskImage;
+                    if (!mask.startsWith('url(')) throw new Error('Icon has no SVG mask');
+                    const source = new URL(mask.slice(4, -1).replaceAll('"', ''), location.href);
+                    if (source.origin !== location.origin || !source.pathname.includes('/icons/')) {
+                        throw new Error('Icon does not use a local imported asset');
+                    }
+                    const image = new Image();
+                    image.src = source.href;
+                    await image.decode();
+                    const canvas = document.createElement('canvas');
+                    canvas.width = canvas.height = 24;
+                    const context = canvas.getContext('2d');
+                    context.drawImage(image, 0, 0, 24, 24);
+                    if (!context.getImageData(0, 0, 24, 24).data.some(
+                        (value, index) => index % 4 === 3 && value > 0)) {
+                        throw new Error('Imported SVG is blank');
+                    }
+                }));
+            """)
+
         def check_fireworks():
             positions = execute("""
                 return Array.from(document.querySelectorAll('#fireworks span'), burst => {
@@ -145,6 +173,7 @@ with tempfile.TemporaryDirectory(prefix="pictionary-browser-") as profile:
             """)
 
         navigate(url)
+        check_icons()
         for width, height in [(1280, 900), (1024, 768), (600, 900), (360, 640)]:
             request("POST", prefix + "/window/rect", {"width": width, "height": height})
             wait(lambda: execute("return innerWidth") == width, "Welcome viewport did not resize")
@@ -162,6 +191,7 @@ with tempfile.TemporaryDirectory(prefix="pictionary-browser-") as profile:
             document.querySelector('#create-form').requestSubmit();
         """)
         wait(lambda: execute("return !document.querySelector('#game').hidden"), "Room was not created")
+        check_icons()
         room = execute("return document.querySelector('#room-code').textContent")
         for width, height in [(1024, 768), (360, 640), (320, 640)]:
             request("POST", prefix + "/window/rect", {"width": width, "height": height})
@@ -463,6 +493,7 @@ with tempfile.TemporaryDirectory(prefix="pictionary-browser-") as profile:
             """},
         })
         navigate(presentation_url)
+        check_icons()
         wait(lambda: execute("return !document.querySelector('#display-game').hidden"),
              "Presented display did not automatically join the room")
         assert execute("return document.querySelector('#room-label').textContent") == f"Room {room}"

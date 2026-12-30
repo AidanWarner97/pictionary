@@ -232,22 +232,8 @@ function renderControls(s) {
     shareRoom.id = 'share-room';
     shareRoom.setAttribute('aria-label', 'Share room');
     shareRoom.title = 'Share room';
-    const icon = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-    icon.setAttribute('viewBox', '0 0 24 24');
+    const icon = element('span', undefined, 'icon icon-share');
     icon.setAttribute('aria-hidden', 'true');
-    const lines = document.createElementNS(icon.namespaceURI, 'path');
-    lines.setAttribute('d', 'M6 12 18 5M6 12l12 7');
-    lines.setAttribute('stroke', 'currentColor');
-    lines.setAttribute('stroke-width', '2');
-    icon.append(lines);
-    [[6, 12], [18, 5], [18, 19]].forEach(([x, y]) => {
-      const circle = document.createElementNS(icon.namespaceURI, 'circle');
-      circle.setAttribute('cx', x);
-      circle.setAttribute('cy', y);
-      circle.setAttribute('r', '3');
-      circle.setAttribute('fill', 'currentColor');
-      icon.append(circle);
-    });
     shareRoom.append(icon);
     lobbyHeading.append(shareRoom);
     controls.append(lobbyHeading, element('p', `Share room code ${s.code}. Players can join on their devices.`),
